@@ -1,791 +1,1240 @@
-# Day 2 - Advanced Real-Time Product Company Scenarios
+# Day 2 - Advanced Power BI, DAX, SQL & Data Warehouse Patterns
 
 ## 📌 POWER BI + DAX QUESTIONS (5)
 
-### Q1: How would you design a Real-Time Sales Dashboard for a product company's executive team?
+### Q1: Master ALLEXCEPT and Context Manipulation - Build a "% of Total" Measure
 
 **Definition:**
-A real-time dashboard that updates multiple times per hour, showing KPIs like revenue, conversion rates, and customer acquisition costs (CAC).
+ALLEXCEPT removes filter context from all columns EXCEPT the specified ones. It's crucial for calculations like "% of Grand Total" or "% within Category."
 
-**Real Product Company Scenario (Google Analytics 360 / Mixpanel):**
-You're a BI lead at a SaaS company (like Salesforce, HubSpot). The VP Sales needs to see:
-- Revenue today vs target
-- Number of deals closed in real-time
-- Sales pipeline by stage
-- Win rate by region
-- Average deal size trending
+**Real Product Company Scenario (Amazon Product Analytics):**
+You need to show:
+- Revenue by product category
+- Each product's % of its category's total revenue
+- Each category's % of company's total revenue
+- All on the same matrix visual
 
-Challenge: Data comes from 5 different sources (Salesforce, Stripe, Pipedrive, custom database, API).
+Challenge: Filters must cascade correctly (drilling down doesn't break calculations).
 
 **Code Examples:**
 
 ```dax
--- Real-time Revenue measure
-Today_Revenue = CALCULATE(
-    SUM(Transactions[Amount]),
-    FILTER(
-        ALL(Calendar),
-        Calendar[Date] = TODAY()
+-- Basic: Total Revenue (no filters)
+Total_Revenue = SUM(Sales[Amount])
+
+-- Revenue within current category
+Category_Revenue = CALCULATE(
+    [Total_Revenue],
+    ALLEXCEPT(Sales, Sales[Category])
+)
+
+-- % of Category (solves cascading filters)
+Pct_of_Category = DIVIDE(
+    [Total_Revenue],
+    CALCULATE(
+        [Total_Revenue],
+        ALLEXCEPT(Sales, Sales[Category])
     )
 )
 
--- Revenue vs Target with dynamic target
-Revenue_vs_Target = 
-VAR CurrentRevenue = [Today_Revenue]
-VAR DailyTarget = DIVIDE(
-    [Monthly_Target],
-    DAY(EOMONTH(TODAY(), 0))
-)
-VAR CompletedDays = DAY(TODAY())
-VAR PaceTarget = DailyTarget * CompletedDays
-RETURN
-    DIVIDE(CurrentRevenue - PaceTarget, PaceTarget, 0)
-
--- Real-time deal count
-Deals_Closed_Today = CALCULATE(
-    DISTINCTCOUNT(Deals[DealID]),
-    FILTER(
-        ALL(Calendar),
-        Calendar[Date] = TODAY()
-    ),
-    Deals[Status] = "Won"
+-- % of Grand Total (all filters removed except table structure)
+Pct_of_Grand_Total = DIVIDE(
+    [Total_Revenue],
+    CALCULATE(
+        [Total_Revenue],
+        REMOVEFILTERS(Sales)
+    )
 )
 
--- Win rate calculation
-Win_Rate = DIVIDE(
-    CALCULATE(COUNTA(Deals[DealID]), Deals[Status] = "Won"),
-    COUNTA(Deals[DealID])
-)
-
--- CAC (Customer Acquisition Cost)
-CAC = DIVIDE(
-    [Marketing_Spend],
-    [New_Customers_Acquired]
+-- Advanced: Multi-level hierarchy %
+-- Show % of Region within Country
+Pct_of_Region_in_Country = DIVIDE(
+    [Total_Revenue],
+    CALCULATE(
+        [Total_Revenue],
+        ALLEXCEPT(Sales, Sales[Country])
+    )
 )
 ```
+
+**SQL Equivalent:**
 
 ```sql
--- SQL: Real-time dashboard queries
--- Revenue today
+-- Window functions achieve same result
 SELECT 
-    SUM(amount) as Today_Revenue,
-    COUNT(DISTINCT transaction_id) as Transaction_Count,
-    AVG(amount) as Avg_Transaction
-FROM transactions
-WHERE DATE(created_at) = CURRENT_DATE;
-
--- Pipeline by stage (refresh every 5 min)
-SELECT 
-    deal_stage,
-    COUNT(*) as deal_count,
-    SUM(deal_value) as total_value,
-    AVG(deal_value) as avg_value,
-    PERCENT_RANK() OVER (ORDER BY SUM(deal_value)) as percentile
-FROM deals
-WHERE status NOT IN ('Lost', 'Closed')
-GROUP BY deal_stage
-ORDER BY total_value DESC;
-
--- Win rate by region (last 30 days)
-SELECT 
-    region,
-    SUM(CASE WHEN status = 'Won' THEN 1 ELSE 0 END) as won_deals,
-    COUNT(*) as total_deals,
+    category,
+    product,
+    amount,
+    SUM(amount) OVER () as total_revenue,
+    SUM(amount) OVER (PARTITION BY category) as category_total,
     ROUND(
-        100.0 * SUM(CASE WHEN status = 'Won' THEN 1 ELSE 0 END) / COUNT(*),
+        100.0 * amount / SUM(amount) OVER (PARTITION BY category),
         2
-    ) as win_rate_pct
-FROM deals
-WHERE created_date >= CURRENT_DATE - INTERVAL 30 DAY
-GROUP BY region
-ORDER BY win_rate_pct DESC;
+    ) as pct_of_category,
+    ROUND(
+        100.0 * amount / SUM(amount) OVER (),
+        2
+    ) as pct_of_grand_total
+FROM sales
+ORDER BY category, product;
 ```
+
+**Python Equivalent:**
 
 ```python
 import pandas as pd
-from datetime import datetime, timedelta
-import requests
 
-# Fetch from multiple APIs and combine
-def get_realtime_dashboard_data():
-    # From Salesforce API
-    sf_deals = requests.get('https://salesforce.api/deals', 
-                           params={'created_today': True}).json()
-    
-    # From Stripe API
-    stripe_revenue = requests.get('https://stripe.api/charges',
-                                 params={'created': {'gte': int(datetime.now().timestamp())}})
-    
-    # Combine data
-    df_deals = pd.DataFrame(sf_deals)
-    df_revenue = pd.DataFrame(stripe_revenue.json())
-    
-    # Real-time calculations
-    today_revenue = df_revenue[df_revenue['created'] >= datetime.now().replace(hour=0, minute=0)]['amount'].sum()
-    deals_closed = len(df_deals[df_deals['status'] == 'Won'])
-    win_rate = len(df_deals[df_deals['status'] == 'Won']) / len(df_deals) if len(df_deals) > 0 else 0
-    
-    # Calculate pace vs target
-    daily_target = 10000  # $10k per day target
-    hours_elapsed = datetime.now().hour
-    expected_revenue = daily_target * (hours_elapsed / 24)
-    
-    return {
-        'today_revenue': today_revenue,
-        'pace_vs_target': ((today_revenue - expected_revenue) / expected_revenue * 100),
-        'deals_closed': deals_closed,
-        'win_rate': win_rate * 100
-    }
+df = pd.read_csv('sales.csv')
+
+# Calculate totals
+df['total_revenue'] = df['amount'].sum()
+df['category_total'] = df.groupby('category')['amount'].transform('sum')
+
+# Calculate percentages
+df['pct_of_category'] = (df['amount'] / df['category_total'] * 100).round(2)
+df['pct_of_grand_total'] = (df['amount'] / df['total_revenue'] * 100).round(2)
+
+print(df[['category', 'product', 'amount', 'pct_of_category', 'pct_of_grand_total']])
 ```
 
 **Interview Tips:**
-- Mention data refresh rates: real-time (Stripe), every 5min (Salesforce), hourly (warehouse)
-- Discuss caching strategies for large datasets
-- Talk about handling data inconsistencies across sources
-- Explain how you'd handle late-arriving data
-- Performance: real-time dashboards can become slow quickly
+- ALLEXCEPT is more efficient than multiple REMOVEFILTERS
+- Order of ALLEXCEPT arguments doesn't matter
+- Combine with HASONEVALUE() for error handling
+- Test with slicers to ensure filters cascade correctly
 
-**Feynman Explanation:**
-Imagine tracking a race in real-time. You need to know current position, pace vs expected finish time, and compare all racers. Data comes from multiple sources (GPS, judges, timers) that don't always agree.
+**Common Mistake:**
+```dax
+-- WRONG: Will blank out when you filter product
+Wrong_Pct = DIVIDE(
+    [Total_Revenue],
+    CALCULATE([Total_Revenue], REMOVEFILTERS(Sales[Product]))
+)
 
-**Related Interview Scenarios:**
-- "Our dashboard takes 30 seconds to load. How would you optimize it?"
-- "Revenue numbers differ between Salesforce and Stripe. How do you reconcile?"
-- "Users want to drill down from $10M to individual transactions. How do you structure this?"
+-- RIGHT: Removes only Product filter, keeps others
+Right_Pct = DIVIDE(
+    [Total_Revenue],
+    CALCULATE([Total_Revenue], REMOVEFILTERS(Sales[Product]))
+)
+```
+
+**Real Interview Question:**
+"Our dashboard shows sales breakdown. When users filter by region, the YTD vs Last Year comparison breaks. What's wrong?"
+
+Answer: Context conflict. Use ALLEXCEPT to remove only date filters, not region filters.
 
 ---
 
-### Q2: DAX Challenge - Build a Dynamic Segmentation Measure for Customer Profiling
+### Q2: TREATAS Function - Advanced Lookup Without Relationships
 
 **Definition:**
-Dynamic segmentation automatically categorizes customers into tiers (Gold, Silver, Bronze) based on real-time spending patterns.
+TREATAS treats one column's values as if they came from another column, enabling lookups without physical relationships.
 
-**Real Product Company Scenario (Amazon, Shopify, Airbnb):**
-You're building a customer profiling system where:
-- **Gold**: Top 10% spenders
-- **Silver**: Next 30% spenders
-- **Bronze**: Bottom 60% spenders
+**Real Product Company Scenario (Stripe multi-currency):**
+You have:
+- Transactions table with amounts in different currencies
+- Exchange rates table (USD to EUR, GBP, JPY, etc.)
+- No foreign key relationship
 
-The business wants to dynamically assign discounts, marketing campaigns, and support tiers based on real-time customer value.
+How do you convert transaction amounts to USD for consolidated reporting?
 
 **Code Examples:**
 
 ```dax
--- Customer Lifetime Value
-CLV = CALCULATE(
+-- Standard: Won't work (no relationship)
+-- Transaction[Currency] doesn't link to ExchangeRate[FromCurrency]
+-- This would error:
+-- Converted_Amount = SUM(Transactions[Amount]) * VALUES(ExchangeRate[Rate])
+
+-- Solution 1: TREATAS creates virtual relationship
+USD_Amount = 
+CALCULATE(
     SUM(Transactions[Amount]),
-    REMOVEFILTERS(Calendar),
-    Transactions[CustomerID] = VALUES(Customers[CustomerID])
+    TREATAS(
+        VALUES(Transactions[Currency]),
+        ExchangeRate[FromCurrency]
+    )
+) * SELECTCOLUMNS(
+    DISTINCT(ExchangeRate[Rate]),
+    "Rate", ExchangeRate[Rate]
 )
 
--- Percentile ranking
-Customer_Percentile = RANKX(
-    ALL(Customers[CustomerID]),
-    [CLV],
-    ,
-    DESC
-) / COUNTA(ALL(Customers[CustomerID]))
-
--- Dynamic Segment Assignment
-Customer_Segment = 
-IF([Customer_Percentile] <= 0.1, "Gold",
-    IF([Customer_Percentile] <= 0.4, "Silver", "Bronze")
+-- Solution 2: Better with LOOKUPVALUE
+USD_Amount_v2 = 
+SUMX(
+    Transactions,
+    Transactions[Amount] * LOOKUPVALUE(
+        ExchangeRate[Rate],
+        ExchangeRate[FromCurrency], Transactions[Currency],
+        ExchangeRate[ToDate], TODAY()  -- Get today's rate
+    )
 )
 
--- Segment-specific pricing
-Segment_Discount = 
-SWITCH(
-    [Customer_Segment],
-    "Gold", 0.15,
-    "Silver", 0.10,
-    "Bronze", 0.05,
-    0
+-- Solution 3: TREATAS for matching multiple columns
+-- Join Orders to Shipments even without relationship
+OrdersWithTracking = 
+CALCULATE(
+    COUNTA(Shipments[TrackingID]),
+    TREATAS(
+        VALUES(Orders[OrderID]) & VALUES(Orders[CustomerID]),
+        Shipments[OrderID] & Shipments[CustomerID]
+    )
 )
-
--- Revenue impact of segmentation
-Segmented_Revenue = SUM(Transactions[Amount]) * (1 - [Segment_Discount])
 ```
+
+**SQL Equivalent:**
 
 ```sql
--- SQL: Customer segmentation with percentiles
-WITH customer_value AS (
-    SELECT 
-        customer_id,
-        SUM(amount) as total_spending,
-        COUNT(*) as transaction_count,
-        PERCENT_RANK() OVER (ORDER BY SUM(amount)) as spending_percentile
-    FROM transactions
-    GROUP BY customer_id
-)
+-- Simple JOIN (no relationship needed)
 SELECT 
-    customer_id,
-    total_spending,
-    spending_percentile,
-    CASE 
-        WHEN spending_percentile >= 0.9 THEN 'Gold'
-        WHEN spending_percentile >= 0.7 THEN 'Silver'
-        ELSE 'Bronze'
-    END as segment,
-    CASE 
-        WHEN spending_percentile >= 0.9 THEN 0.15
-        WHEN spending_percentile >= 0.7 THEN 0.10
-        ELSE 0.05
-    END as discount_rate
-FROM customer_value
-ORDER BY total_spending DESC;
-```
-
-```python
-import pandas as pd
-import numpy as np
-
-# Load customer transaction data
-transactions = pd.read_csv('transactions.csv')
-
-# Calculate CLV
-clv = transactions.groupby('customer_id')['amount'].sum().reset_index()
-clv.columns = ['customer_id', 'lifetime_value']
-
-# Dynamic percentile-based segmentation
-clv['percentile'] = pd.qcut(clv['lifetime_value'], 
-                             q=100, 
-                             labels=False, 
-                             duplicates='drop') / 100
-
-# Assign segments
-clv['segment'] = pd.cut(clv['percentile'], 
-                         bins=[0, 0.1, 0.4, 1.0],
-                         labels=['Bronze', 'Silver', 'Gold'])
-
-# Discount rates by segment
-discount_map = {'Gold': 0.15, 'Silver': 0.10, 'Bronze': 0.05}
-clv['discount_rate'] = clv['segment'].map(discount_map)
-
-print(clv.head(20))
-print(f"\nSegment Distribution:\n{clv['segment'].value_counts()}")
+    t.transaction_id,
+    t.amount,
+    t.currency,
+    t.amount * er.rate as usd_amount
+FROM transactions t
+JOIN exchange_rates er 
+    ON t.currency = er.from_currency
+    AND DATE(t.transaction_date) = er.rate_date
+WHERE t.currency != 'USD';
 ```
 
 **Interview Tips:**
-- This is a common ML-like problem in product companies
-- Discuss how segmentation changes when new customers join
-- Talk about cascading impact on business metrics (LTV, CAC, retention)
-- Mention A/B testing different segment thresholds
+- TREATAS is complex; many interviewers expect you to know it
+- Alternative: Create relationships in Power Query
+- Performance: TREATAS can be slow on large tables
+- Use SELECTCOLUMNS to see what TREATS creates
 
-**Related Interview Scenarios:**
-- "Our Gold customers churned after we moved them to a new system. How would you monitor this?"
-- "Sales wants to manually override segments. How do you prevent gaming the system?"
+**Real Scenario:**
+"Our fact table has product names, but dimension table has product codes. They don't match for a relationship. How do you link them?"
+
+Answer: TREATAS or create a bridge table in Power Query.
 
 ---
 
-### Q3: CHALLENGE - Data Model for Multi-Tenant SaaS Product Analytics
+### Q3: CHALLENGE - Build a Rolling Window Calculation (Moving Average)
 
 **Definition:**
-Building a data model that serves multiple customers while maintaining security and performance isolation.
+Calculate a metric over a rolling time window (e.g., 7-day moving average of daily active users).
 
-**Real Product Company Scenario (Slack, Notion, Atlassian):**
-You have 1000+ customers (tenants), each with:
-- Different data volumes
-- Different feature usage patterns
-- Privacy/compliance requirements
+**Real Product Company Scenario (Netflix, Uber - Daily Active Users):**
+Track 7-day moving average of:
+- Daily active users
+- Average session duration
+- Revenue per active user
 
-Your Power BI needs to serve both:
-- Per-tenant dashboards (customer success teams)
-- Cross-tenant analytics (product team)
+Why? Smooths out daily volatility, shows real trends.
 
-**DAX Challenges:**
+**Code Examples:**
 
 ```dax
--- Tenant isolation with RLS
-[TenantID] = VALUE(USERNAME())
+-- Daily Active Users (DAU)
+DAU = DISTINCTCOUNT(Sessions[UserID])
 
--- Cross-tenant metrics (only for authorized users)
-All_Tenants_Revenue = 
-IF(
-    USERPRINCIPALNAME() = "analytics@company.com",
-    CALCULATE(SUM(Usage[Revenue]), REMOVEFILTERS(Tenants)),
-    BLANK()
-)
-
--- Per-tenant growth
-Tenant_MoM_Growth = DIVIDE(
-    [Current_Month_Usage] - [Previous_Month_Usage],
-    [Previous_Month_Usage]
-)
-
--- Feature adoption (how many tenants use each feature)
-Feature_Adoption_Rate = DIVIDE(
-    CALCULATE(
-        DISTINCTCOUNT(Tenants[TenantID]),
-        Usage[FeatureUsed] = 1
+-- 7-day moving average
+DAU_7Day_MA = 
+AVERAGEX(
+    DATESBETWEEN(
+        Calendar[Date],
+        TODAY() - 6,  -- Last 7 days
+        TODAY()
     ),
-    DISTINCTCOUNT(Tenants[TenantID])
+    CALCULATE([DAU])  -- Calculate DAU for each day
 )
+
+-- More sophisticated: Moving average with date slicer awareness
+DAU_MA_Dynamic = 
+VAR CurrentDate = MAX(Calendar[Date])
+VAR MovingWindowStart = CurrentDate - 6
+VAR MovingWindowEnd = CurrentDate
+RETURN
+    AVERAGEX(
+        FILTER(
+            ALL(Calendar[Date]),
+            Calendar[Date] >= MovingWindowStart
+            && Calendar[Date] <= MovingWindowEnd
+        ),
+        CALCULATE([DAU])
+    )
+
+-- 30-day moving average (for monthly trends)
+DAU_30Day_MA = 
+AVERAGEX(
+    DATESBETWEEN(
+        Calendar[Date],
+        MAX(Calendar[Date]) - 29,
+        MAX(Calendar[Date])
+    ),
+    CALCULATE([DAU])
+)
+
+-- Trend: Is current DAU above/below 7-day MA?
+DAU_vs_MA = [DAU] - [DAU_7Day_MA]
+DAU_vs_MA_Trend = IF([DAU_vs_MA] > 0, "Above MA", "Below MA")
 ```
 
-**Interview Tips:**
-- Discuss tenant data isolation strategies
-- Multi-tenant architectures are complex and highly valued
-- Talk about performance under scale
-- Compliance: GDPR, SOC2, data residency
+**SQL Equivalent:**
+
+```sql
+-- Window function approach (much simpler!)
+SELECT 
+    date,
+    dau,
+    AVG(dau) OVER (
+        ORDER BY date 
+        ROWS BETWEEN 6 PRECEDING AND CURRENT ROW
+    ) as dau_7day_ma,
+    AVG(dau) OVER (
+        ORDER BY date 
+        ROWS BETWEEN 29 PRECEDING AND CURRENT ROW
+    ) as dau_30day_ma,
+    dau - AVG(dau) OVER (
+        ORDER BY date 
+        ROWS BETWEEN 6 PRECEDING AND CURRENT ROW
+    ) as dau_vs_ma
+FROM (
+    SELECT 
+        DATE(session_date) as date,
+        COUNT(DISTINCT user_id) as dau
+    FROM sessions
+    GROUP BY DATE(session_date)
+) daily_stats
+ORDER BY date DESC;
+```
+
+**Interview Tip:** SQL's window functions are WAY easier for this. In Power BI interviews, showing knowledge of both approaches impresses.
 
 ---
 
-### Q4: Performance Optimization - Why is My Dashboard Slow?
+### Q4: CALCULATE vs CALCULATETABLE - When to Use Each
+
+**Definition:**
+- **CALCULATE**: Returns a scalar value (number) with modified filter context
+- **CALCULATETABLE**: Returns a table with modified filter context
 
 **Real Product Company Scenario:**
-You built a dashboard that works great with 1 month of data but crawls with 3 years of history. CEO is frustrated.
+You need:
+- CALCULATE: "What's revenue for Q4?"
+- CALCULATETABLE: "Show me all orders from top 10% of customers"
 
-**Common Issues & Solutions:**
+**Code Examples:**
 
 ```dax
--- SLOW: Iterating over all rows
-Slow_Measure = SUMX(
-    Sales,
-    Sales[Amount] * 1.1
+-- CALCULATE: Returns scalar
+Q4_Revenue = CALCULATE(
+    SUM(Sales[Amount]),
+    Calendar[Quarter] = 4
 )
 
--- FAST: Use aggregation functions
-Fast_Measure = SUM(Sales[Amount]) * 1.1
+-- CALCULATETABLE: Returns table (for use in other functions)
+Top10Pct_Customers = 
+CALCULATETABLE(
+    VALUES(Customers[CustomerID]),
+    FILTER(
+        Customers,
+        [Customer_Percentile] >= 0.90
+    )
+)
 
--- SLOW: Complex nested CALCULATE
-Slow_Complex = CALCULATE(
-    CALCULATE(
-        CALCULATE(
-            SUM(Sales[Amount]),
-            REMOVEFILTERS()
-        ),
-        FILTER(ALL(Dates), ...)
+-- Use CALCULATETABLE output
+Revenue_from_Top_Customers = 
+CALCULATE(
+    SUM(Sales[Amount]),
+    FILTER(
+        Sales,
+        Sales[CustomerID] IN Top10Pct_Customers
+    )
+)
+
+-- Advanced: CALCULATETABLE with ORDER BY
+Top_Products_Last_30Days = 
+CALCULATETABLE(
+    TOPN(
+        10,
+        VALUES(Products[ProductID]),
+        CALCULATE([Total_Revenue])
     ),
-    ...
+    DATESBETWEEN(
+        Calendar[Date],
+        TODAY() - 29,
+        TODAY()
+    )
 )
-
--- FAST: Simplify with variables
-Fast_Complex = 
-VAR AllSales = CALCULATE(SUM(Sales[Amount]), REMOVEFILTERS())
-VAR FilteredSales = CALCULATE(AllSales, Sales[Region] = "North")
-RETURN FilteredSales
 ```
 
-**Interview Tip:** Always mention using `Measure Analyzer` in Power BI Desktop and DAX Studio for profiling.
+**Interview Tip:** CALCULATETABLE is less common but shows advanced understanding. Few candidates know when to use it.
 
 ---
 
-### Q5: Explain Additive vs Non-Additive Measures
+### Q5: Performance Optimization - Measure vs Calculated Column Decision Tree
 
-**Definition:**
-- **Additive**: Can sum across any dimension (Sales amount)
-- **Non-Additive**: Cannot sum across all dimensions (Profit margin %)
-- **Semi-additive**: Can sum across some dimensions (Inventory level at month-end)
+**Real Product Company Scenario:**
+Your dashboard is sluggish. You have 100+ calculated columns. Which should you convert to measures?
 
-**Real Product Company Scenario (E-commerce):**
+**Decision Guide:**
 
 ```dax
--- ADDITIVE: Can sum by date, region, product, customer
-Total_Revenue = SUM(Sales[Amount])  -- ✓ Additive
+-- USE CALCULATED COLUMN when:
+-- 1. Value is same regardless of filter context
+-- 2. You need to filter/sort on it
+-- 3. It's used in relationships
 
--- NON-ADDITIVE: Cannot simply sum percentages
-Profit_Margin = DIVIDE(SUM(Sales[Profit]), SUM(Sales[Revenue]))
+-- Example: Customer signup year (doesn't change)
+Signup_Year = YEAR(Customers[SignupDate])  -- Calculated Column
 
--- Solution for non-additive
-Profit_Margin = 
-    DIVIDE(
-        CALCULATE(SUM(Sales[Profit]), REMOVEFILTERS(Products)),
-        CALCULATE(SUM(Sales[Revenue]), REMOVEFILTERS(Products))
+-- USE MEASURE when:
+-- 1. You aggregate data
+-- 2. You need dynamic behavior with filters
+-- 3. It's currency/percentage that changes by filter
+
+-- Example: Total revenue (changes by region, time period)
+Total_Revenue = SUM(Sales[Amount])  -- Measure
+
+-- PERFORMANCE TEST:
+-- Slow model? Check for:
+-- 1. Complex SUMX/AVERAGEX on fact tables
+-- 2. Calculated columns with many IF statements
+-- 3. Measures referencing other slow measures
+
+-- Example: This kills performance
+Slow_Measure = 
+SUMX(
+    Sales,
+    IF(Sales[Amount] > AVERAGE(Sales[Amount]),
+        Sales[Amount] * [Complex_Measure_1] * [Complex_Measure_2],
+        0
     )
+)
 
--- SEMI-ADDITIVE: Inventory at end of month (only aggregate at month-end)
-Month_End_Inventory = 
-    CALCULATE(
-        SUM(Inventory[Quantity]),
-        Calendar[Day] = DAY(EOMONTH(Calendar[Date], 0))
-    )
+-- Better approach
+Fast_Measure =
+VAR AverageAmount = CALCULATE(AVERAGE(Sales[Amount]), REMOVEFILTERS(Sales))
+VAR FilteredSales = CALCULATE(
+    SUM(Sales[Amount]),
+    FILTER(Sales, Sales[Amount] > AverageAmount)
+)
+RETURN FilteredSales * [Multiplier]  -- Where Multiplier = cached value
+```
+
+**Optimization Checklist:**
+```dax
+-- 1. Use variables for repeated calculations
+VAR keyword = CALCULATE(...)
+
+-- 2. Avoid SUMX when SUM works
+-- SUM(Table[Column]) faster than SUMX(Table, Table[Column])
+
+-- 3. Filter BEFORE aggregating (better execution plan)
+-- Good: CALCULATE(SUM(...), FILTER(...))
+-- Bad: SUM(FILTER(...))
+
+-- 4. Use Distinct Count of ID, not name
+Unique_Customers = DISTINCTCOUNT(Sales[CustomerID])  -- Not DISTINCTCOUNT(Customers[Name])
+
+-- 5. Test with DAX Studio Profiler
+-- Shows execution time for each measure
 ```
 
 ---
 
 ## 🗄️ SQL QUESTIONS (3)
 
-### Q6: Complex Query - Customer Cohort Analysis
+### Q6: Master Window Functions - LAG, LEAD, RANK for Trend Analysis
 
-**Real Product Company Scenario (SaaS metrics):**
-You need to show customer cohorts: group customers by signup month, track retention/churn over time.
+**Real Product Company Scenario (E-commerce):**
+Track daily revenue with:
+- Previous day's revenue (LAG)
+- Tomorrow's revenue (LEAD)
+- Day-over-day change %
+- Rank today's revenue among last 30 days
+
+**Code Examples:**
 
 ```sql
-WITH cohorts AS (
+WITH daily_revenue AS (
     SELECT 
-        customer_id,
-        DATE_TRUNC('month', signup_date)::DATE as cohort_month,
-        DATE_TRUNC('month', activity_date)::DATE as activity_month
-    FROM user_events
-),
-cohort_age AS (
-    SELECT 
-        cohort_month,
-        activity_month,
-        DATEDIFF(month, cohort_month, activity_month) as cohort_age,
-        COUNT(DISTINCT customer_id) as customers
-    FROM cohorts
-    GROUP BY cohort_month, activity_month
+        DATE(order_date) as sale_date,
+        SUM(amount) as daily_revenue,
+        COUNT(DISTINCT customer_id) as unique_customers
+    FROM orders
+    GROUP BY DATE(order_date)
 )
 SELECT 
-    cohort_month,
-    cohort_age,
-    customers,
-    LAG(customers) OVER (PARTITION BY cohort_month ORDER BY cohort_age) as prev_month,
+    sale_date,
+    daily_revenue,
+    unique_customers,
+    
+    -- LAG: Previous day's revenue
+    LAG(daily_revenue, 1) OVER (ORDER BY sale_date) as prev_day_revenue,
+    
+    -- LEAD: Next day's revenue (for forecasting)
+    LEAD(daily_revenue, 1) OVER (ORDER BY sale_date) as next_day_revenue,
+    
+    -- Day-over-day growth %
     ROUND(
-        100.0 * customers / LAG(customers) OVER (PARTITION BY cohort_month ORDER BY cohort_age),
+        100.0 * (daily_revenue - LAG(daily_revenue, 1) OVER (ORDER BY sale_date)) / 
+                LAG(daily_revenue, 1) OVER (ORDER BY sale_date),
         2
-    ) as retention_rate
-FROM cohort_age
-WHERE cohort_age >= 0
-ORDER BY cohort_month DESC, cohort_age;
+    ) as dod_growth_pct,
+    
+    -- RANK: Rank by revenue (1 = highest)
+    RANK() OVER (ORDER BY daily_revenue DESC) as revenue_rank_all_time,
+    
+    -- RANK within rolling 30 days
+    RANK() OVER (
+        ORDER BY daily_revenue DESC
+        RANGE BETWEEN INTERVAL 30 DAY PRECEDING AND CURRENT ROW
+    ) as revenue_rank_30d,
+    
+    -- Running average (last 7 days)
+    AVG(daily_revenue) OVER (
+        ORDER BY sale_date
+        ROWS BETWEEN 6 PRECEDING AND CURRENT ROW
+    ) as revenue_7day_ma,
+    
+    -- Cumulative sum (year-to-date)
+    SUM(daily_revenue) OVER (
+        ORDER BY sale_date
+        ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+    ) as ytd_revenue
+    
+FROM daily_revenue
+WHERE sale_date >= CURRENT_DATE - INTERVAL 90 DAY
+ORDER BY sale_date DESC;
 ```
 
-**Interview Tip:** This is a very common product company interview question. Cohort analysis is crucial for SaaS metrics.
+**Interview Tips:**
+- LAG/LEAD always needs ORDER BY
+- Default offset is 1 (previous/next row)
+- Can reference 2+ rows back: LAG(column, 2)
+- RANGE vs ROWS: RANGE = time-based, ROWS = count-based
+
+**Real Interview Question:**
+"Write a query showing days where revenue dropped >20% from previous day (alert for issues)."
+
+```sql
+WITH daily_trends AS (
+    -- (above query)
+)
+SELECT 
+    sale_date,
+    daily_revenue,
+    prev_day_revenue,
+    dod_growth_pct
+FROM daily_trends
+WHERE dod_growth_pct < -20
+ORDER BY dod_growth_pct ASC;
+```
 
 ---
 
-### Q7: Query Optimization Challenge
+### Q7: Complex Aggregation - Funnel Analysis Query
 
-**Scenario:** "Our product analytics query takes 2 minutes to run. Users refresh every 5 minutes. How do you fix it?"
+**Real Product Company Scenario (SaaS - typical interview question):**
+Users progress: Sign Up → Verify Email → Complete Profile → First Purchase → Second Purchase
+
+Show conversion at each step and time taken.
+
+**Code Examples:**
 
 ```sql
--- SLOW VERSION (scans entire table)
+WITH user_events_ranked AS (
+    SELECT 
+        user_id,
+        event_type,
+        event_date,
+        ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY event_date) as event_sequence
+    FROM user_events
+    WHERE event_type IN ('signup', 'email_verified', 'profile_complete', 'first_purchase', 'second_purchase')
+),
+funnel_completion AS (
+    SELECT 
+        user_id,
+        MAX(CASE WHEN event_type = 'signup' THEN event_date END) as signup_date,
+        MAX(CASE WHEN event_type = 'email_verified' THEN event_date END) as email_verified_date,
+        MAX(CASE WHEN event_type = 'profile_complete' THEN event_date END) as profile_complete_date,
+        MAX(CASE WHEN event_type = 'first_purchase' THEN event_date END) as first_purchase_date,
+        MAX(CASE WHEN event_type = 'second_purchase' THEN event_date END) as second_purchase_date
+    FROM user_events_ranked
+    GROUP BY user_id
+),
+funnel_stats AS (
+    SELECT 
+        COUNT(CASE WHEN signup_date IS NOT NULL THEN user_id END) as step_1_signups,
+        COUNT(CASE WHEN email_verified_date IS NOT NULL THEN user_id END) as step_2_verified,
+        COUNT(CASE WHEN profile_complete_date IS NOT NULL THEN user_id END) as step_3_profile,
+        COUNT(CASE WHEN first_purchase_date IS NOT NULL THEN user_id END) as step_4_first_purchase,
+        COUNT(CASE WHEN second_purchase_date IS NOT NULL THEN user_id END) as step_5_repeat,
+        
+        -- Time to conversion (for those who converted)
+        AVG(DATEDIFF(DAY, signup_date, email_verified_date)) as days_to_verify,
+        AVG(DATEDIFF(DAY, email_verified_date, profile_complete_date)) as days_to_profile,
+        AVG(DATEDIFF(DAY, profile_complete_date, first_purchase_date)) as days_to_first_purchase
+    FROM funnel_completion
+)
 SELECT 
-    DATE_TRUNC('day', created_at)::DATE as date,
-    product_id,
-    COUNT(*) as events
-FROM events  -- Table has 1 billion rows
-WHERE product_id = 'prod_123'
-GROUP BY DATE_TRUNC('day', created_at), product_id;
-
--- OPTIMIZATION 1: Add indexes
-CREATE INDEX idx_events_product_date ON events(product_id, created_at);
-CREATE INDEX idx_events_created ON events(created_at);
-
--- OPTIMIZATION 2: Partition by date
-CREATE TABLE events_partitioned (
-    event_id VARCHAR,
-    product_id VARCHAR,
-    created_at TIMESTAMP
-) PARTITION BY RANGE (YEAR(created_at), MONTH(created_at));
-
--- OPTIMIZATION 3: Use materialized views (pre-aggregated)
-CREATE MATERIALIZED VIEW events_daily AS
-SELECT 
-    DATE_TRUNC('day', created_at)::DATE as date,
-    product_id,
-    COUNT(*) as event_count
-FROM events
-GROUP BY DATE_TRUNC('day', created_at), product_id;
-
--- OPTIMIZATION 4: Query against materialized view (instant!)
-SELECT * FROM events_daily WHERE product_id = 'prod_123';
-
--- OPTIMIZATION 5: Data warehouse approach (batch processing)
--- Nightly job aggregates previous day's data into summary table
-SELECT * FROM events_summary WHERE product_id = 'prod_123';
+    step_1_signups,
+    step_2_verified,
+    step_3_profile,
+    step_4_first_purchase,
+    step_5_repeat,
+    ROUND(100.0 * step_2_verified / step_1_signups, 2) as verify_conversion_rate,
+    ROUND(100.0 * step_3_profile / step_2_verified, 2) as profile_conversion_rate,
+    ROUND(100.0 * step_4_first_purchase / step_3_profile, 2) as purchase_conversion_rate,
+    ROUND(100.0 * step_5_repeat / step_4_first_purchase, 2) as repeat_conversion_rate,
+    ROUND(100.0 * step_4_first_purchase / step_1_signups, 2) as overall_purchase_rate,
+    days_to_verify,
+    days_to_profile,
+    days_to_first_purchase
+FROM funnel_stats;
 ```
+
+**Follow-up Questions (Common in interviews):**
+- "Show funnel by cohort (signup month)"
+- "Show funnel by region/device type"
+- "Who dropped off at each step? (identify problem users)"
 
 ---
 
-### Q8: Data Quality & Debugging
+### Q8: Query Optimization - 1 Second vs 30 Minutes
 
-**Scenario:** "Product team says our numbers don't match their internal metrics. How do you debug?"
+**Real Scenario:**
+Your query scans 2 billion rows and takes 30 minutes. CEO needs real-time dashboard.
+
+**Slow Query (30 minutes):**
 
 ```sql
--- 1. Check for missing data
 SELECT 
-    DATE(created_at) as date,
-    COUNT(*) as event_count
-FROM events
-GROUP BY DATE(created_at)
-HAVING COUNT(*) = 0 OR COUNT(*) > 1000000  -- Anomalies
-ORDER BY date DESC;
-
--- 2. Find duplicates
-SELECT 
-    event_id,
-    COUNT(*) as duplicate_count
-FROM events
-GROUP BY event_id
-HAVING COUNT(*) > 1
-ORDER BY duplicate_count DESC;
-
--- 3. Data validation checks
-SELECT 
-    'Missing customer_id' as issue,
-    COUNT(*) as count
-FROM events
-WHERE customer_id IS NULL
-UNION ALL
-SELECT 
-    'Invalid amount' as issue,
-    COUNT(*) as count
-FROM events
-WHERE amount < 0 OR amount IS NULL;
-
--- 4. Reconciliation
-SELECT 
-    source,
-    COUNT(*) as count,
-    SUM(amount) as total
-FROM events
-GROUP BY source  -- Compare SQL vs Salesforce vs Stripe
-ORDER BY source;
+    product_id,
+    SUM(amount) as total_sales,
+    COUNT(*) as transaction_count
+FROM transactions  -- 2 billion rows, 3 TB table
+WHERE YEAR(transaction_date) = 2024
+GROUP BY product_id;
 ```
+
+Why slow? Full table scan, no indexes, function on date column.
+
+**Optimizations (in order):**
+
+```sql
+-- 1. ADD INDEX on frequently filtered column
+CREATE INDEX idx_transaction_date ON transactions(transaction_date);
+
+-- 2. AVOID FUNCTION on indexed column
+-- Bad: WHERE YEAR(transaction_date) = 2024
+-- Good: WHERE transaction_date BETWEEN '2024-01-01' AND '2024-12-31'
+
+-- 3. OPTIMIZED QUERY
+SELECT 
+    product_id,
+    SUM(amount) as total_sales,
+    COUNT(*) as transaction_count
+FROM transactions
+WHERE transaction_date >= '2024-01-01'
+  AND transaction_date < '2025-01-01'  -- Range, not function
+GROUP BY product_id;
+
+-- 4. PARTITION TABLE by date (for very large tables)
+CREATE TABLE transactions_partitioned (
+    transaction_id INT,
+    product_id INT,
+    amount DECIMAL,
+    transaction_date DATE
+) PARTITION BY RANGE (YEAR(transaction_date));
+-- Now query only touches 2024 partition, not all 3TB
+
+-- 5. MATERIALIZED VIEW (pre-aggregate)
+CREATE MATERIALIZED VIEW daily_product_sales AS
+SELECT 
+    DATE(transaction_date) as sale_date,
+    product_id,
+    SUM(amount) as daily_sales,
+    COUNT(*) as daily_transactions
+FROM transactions
+GROUP BY DATE(transaction_date), product_id;
+
+-- Query becomes instant (hits view, not raw table)
+SELECT 
+    product_id,
+    SUM(daily_sales) as total_sales,
+    SUM(daily_transactions) as transaction_count
+FROM daily_product_sales
+WHERE sale_date >= '2024-01-01'
+GROUP BY product_id;
+
+-- 6. EXECUTION PLAN analysis
+EXPLAIN ANALYZE
+SELECT ...
+-- Look for: Full Table Scan → Index Scan → Index Seek (fastest)
+```
+
+**Interview Answer Framework:**
+1. "Identify the bottleneck" → EXPLAIN ANALYZE
+2. "Add indexes" → On WHERE columns
+3. "Avoid functions" → Use range queries
+4. "Partition" → For tables >100GB
+5. "Pre-aggregate" → Materialized views
+6. "Archive old data" → If data older than 2 years unused
 
 ---
 
 ## 📊 DATA WAREHOUSE QUESTIONS (2)
 
-### Q9: Design a Data Warehouse for a Growth-Stage SaaS Company
+### Q9: Design a Dimensional Model for a Multi-Channel Retailer (Online + In-Store)
 
-**Real Scenario:**
-You just joined a company with $10M ARR growing 30% YoY. Raw data lives in PostgreSQL, analytical queries are slow.
+**Real Product Company Scenario (Target, Walmart, Best Buy):**
+You have:
+- Online sales (web, mobile app)
+- In-store sales (POS systems)
+- Customer returns (can happen in different channel than purchase)
+- Inventory across 500 stores + warehouse
 
-**Your DW Architecture:**
+Design a star schema that supports:
+- "Total sales by channel"
+- "Customers who buy online and in-store (cross-channel)"
+- "Inventory levels by location"
 
-```
-Production Databases (OLTP)
-    ↓
-ETL/ELT Pipeline (Python/Airbyte/dbt)
-    ↓
-Data Warehouse (Snowflake/BigQuery/Redshift)
-    ├─ Raw Tables (unmodified copies)
-    ├─ Staging Tables (cleaned data)
-    ├─ Core Fact/Dimension Tables
-    └─ Mart Tables (optimized for BI)
-    ↓
-BI Tools (Power BI, Tableau, Looker)
+**Code Examples:**
+
+```sql
+-- FACT TABLE: All transactions
+CREATE TABLE fact_sales (
+    sales_key BIGINT PRIMARY KEY,
+    
+    -- Foreign Keys
+    customer_key INT,
+    product_key INT,
+    store_location_key INT,
+    date_key INT,
+    promotion_key INT,
+    
+    -- Metrics (additive)
+    quantity_sold INT,
+    sale_amount DECIMAL(12,2),
+    discount_amount DECIMAL(12,2),
+    tax_amount DECIMAL(10,2),
+    net_sales DECIMAL(12,2),
+    
+    -- Channel indicator
+    channel VARCHAR(20),  -- 'online', 'in_store', 'mobile'
+    
+    -- Flags for filtering
+    is_return BOOLEAN,
+    is_refunded BOOLEAN
+);
+
+-- DIMENSION: Customer (SCD Type 2)
+CREATE TABLE dim_customer (
+    customer_key INT PRIMARY KEY,
+    customer_id INT,
+    name VARCHAR(200),
+    email VARCHAR(200),
+    phone VARCHAR(20),
+    
+    -- Address (may change)
+    address VARCHAR(500),
+    city VARCHAR(100),
+    state VARCHAR(50),
+    zip VARCHAR(10),
+    
+    -- Demographics
+    age_group VARCHAR(20),
+    segment VARCHAR(50),  -- Premium, Regular, Budget
+    
+    -- SCD Type 2 fields
+    effective_date DATE,
+    expiration_date DATE,
+    is_current BOOLEAN,
+    
+    -- Derived metrics (pre-calculated for performance)
+    total_purchases INT,
+    lifetime_value DECIMAL(12,2),
+    first_purchase_date DATE,
+    last_purchase_date DATE
+);
+
+-- DIMENSION: Product
+CREATE TABLE dim_product (
+    product_key INT PRIMARY KEY,
+    product_id INT,
+    product_name VARCHAR(500),
+    category VARCHAR(100),
+    subcategory VARCHAR(100),
+    brand VARCHAR(200),
+    
+    -- Pricing
+    unit_cost DECIMAL(10,2),
+    regular_price DECIMAL(10,2),
+    current_price DECIMAL(10,2),
+    
+    -- Attributes
+    color VARCHAR(50),
+    size VARCHAR(50),
+    weight_oz DECIMAL(8,2)
+);
+
+-- DIMENSION: Store Location
+CREATE TABLE dim_store_location (
+    store_location_key INT PRIMARY KEY,
+    store_id INT,
+    store_name VARCHAR(200),
+    state VARCHAR(50),
+    city VARCHAR(100),
+    zip VARCHAR(10),
+    
+    -- Store attributes
+    store_type VARCHAR(50),  -- 'flagship', 'standard', 'express'
+    manager_name VARCHAR(200),
+    opening_date DATE,
+    closing_date DATE
+);
+
+-- DIMENSION: Date
+CREATE TABLE dim_date (
+    date_key INT PRIMARY KEY,
+    full_date DATE,
+    day_of_month INT,
+    month_number INT,
+    month_name VARCHAR(20),
+    quarter INT,
+    year INT,
+    day_of_week INT,
+    day_name VARCHAR(20),
+    is_holiday BOOLEAN,
+    holiday_name VARCHAR(100)
+);
+
+-- FACT TABLE: Inventory (Semi-additive)
+CREATE TABLE fact_inventory (
+    inventory_key BIGINT PRIMARY KEY,
+    
+    product_key INT,
+    store_location_key INT,
+    date_key INT,
+    
+    -- Metrics (only additive by product/location, NOT by date)
+    quantity_on_hand INT,
+    quantity_reserved INT,
+    quantity_available INT,
+    
+    -- Cost
+    inventory_value DECIMAL(12,2)
+);
+
+-- BRIDGE TABLE: Customer can have multiple addresses
+CREATE TABLE bridge_customer_address (
+    customer_key INT,
+    address_key INT,
+    address_type VARCHAR(50),  -- 'shipping', 'billing', 'home', 'work'
+    is_primary BOOLEAN,
+    FOREIGN KEY (customer_key) REFERENCES dim_customer(customer_key)
+);
 ```
 
 **Key Design Decisions:**
+- ✅ Fact table at transaction level (most granular)
+- ✅ Customer dimension tracks loyalty/value
+- ✅ Inventory fact is semi-additive (only by location, product)
+- ✅ Bridge table for many-to-many (customer addresses)
+- ✅ Channel column in fact table (enables filtering)
+
+**Interview Follow-up:**
+"How would you handle a return that happened in a different channel than the purchase?"
+
+Answer: Create separate return facts or add flags (is_return). Track both channels.
+
+---
+
+### Q10: Build a Slowly Changing Dimension Strategy for Product Prices
+
+**Real Product Company Scenario (Amazon, Uber - prices change constantly):**
+Product prices change daily. You need to:
+- Report "actual price paid" in historical orders
+- Track price changes over time
+- Show price trends
+
+But you can't store 1 million versions of each product!
+
+**Solutions:**
 
 ```sql
--- Core Dimensions
-CREATE TABLE dim_customer (
-    customer_key INT PRIMARY KEY,
-    customer_id VARCHAR,
-    company_name VARCHAR,
-    industry VARCHAR,
-    segment VARCHAR,  -- SMB, Mid-market, Enterprise
-    signup_date DATE,
-    churn_date DATE,
-    lifetime_value DECIMAL(12,2),
+-- APPROACH 1: SCD Type 2 (store versions)
+-- Use when: Price changes are infrequent (weekly/monthly)
+CREATE TABLE dim_product_scd2 (
+    product_sk INT,  -- Surrogate key
+    product_id INT,
+    product_name VARCHAR(500),
+    price DECIMAL(10,2),
     effective_date DATE,
     expiration_date DATE,
     is_current BOOLEAN
 );
 
--- Fact Table: All events in your product
-CREATE TABLE fact_product_events (
-    event_id VARCHAR PRIMARY KEY,
-    customer_key INT,
-    feature_key INT,
-    event_date DATE,
-    event_timestamp TIMESTAMP,
-    event_type VARCHAR,  -- login, feature_used, error, etc.
-    session_id VARCHAR,
-    duration_seconds INT,
-    error_flag BOOLEAN
+-- Fact table links to version
+CREATE TABLE fact_sales_with_price_scd2 (
+    sales_key INT,
+    product_sk INT,  -- Links to specific price version
+    amount DECIMAL(12,2)
 );
 
--- Mart: Customer Health (denormalized for dashboards)
-CREATE TABLE mart_customer_health (
-    customer_id VARCHAR,
-    month_date DATE,
-    login_count INT,
-    features_used INT,
-    error_count INT,
-    api_calls INT,
-    health_score DECIMAL(3,2),  -- 0.0 to 1.0
-    churn_probability DECIMAL(3,2)
-);
-```
-
----
-
-### Q10: ETL vs ELT - Which should you use and why?
-
-**Definition:**
-- **ETL (Extract, Transform, Load)**: Transform in staging, then load to warehouse
-- **ELT (Extract, Load, Transform)**: Load raw data, transform in warehouse
-
-**Real Product Company Scenario:**
-
-**Use ETL when:**
-- Data needs heavy transformation before loading
-- You have compliance requirements (PII masking, HIPAA)
-- Your warehouse is expensive (Redshift per-compute-hour)
-
-```python
-# ETL Example: Transform before loading
-import pandas as pd
-
-# Extract from Salesforce
-salesforce_data = sf.query("SELECT * FROM Opportunities")
-
-# Transform
-df = pd.DataFrame(salesforce_data)
-df['opportunity_amount'] = df['amount'].astype(float)
-df['stage_category'] = df['stage'].map({
-    'Prospecting': 'Early',
-    'Negotiation': 'Late',
-    'Closed Won': 'Won'
-})
-
-# Load to warehouse
-df.to_sql('opportunities', warehouse_connection, if_exists='replace')
-```
-
-**Use ELT when:**
-- Your warehouse is fast and cheap (BigQuery, Snowflake)
-- You want flexible transformations
-- Data scientists need raw data
-
-```sql
--- ELT Example: Load raw, transform in warehouse
--- Step 1: Load raw (Fivetran or Airbyte)
-CREATE TABLE raw_salesforce_opportunities AS
-SELECT * FROM external_source;
-
--- Step 2: Transform (dbt)
-CREATE TABLE stg_opportunities AS
+-- Query actual price paid
 SELECT 
-    id as opportunity_id,
-    amount::FLOAT as opportunity_amount,
-    CASE 
-        WHEN stage = 'Prospecting' THEN 'Early'
-        WHEN stage = 'Negotiation' THEN 'Late'
-        WHEN stage = 'Closed Won' THEN 'Won'
-    END as stage_category,
-    created_date
-FROM raw_salesforce_opportunities;
+    s.sales_key,
+    p.product_name,
+    p.price as price_at_purchase,
+    s.amount
+FROM fact_sales_with_price_scd2 s
+JOIN dim_product_scd2 p ON s.product_sk = p.product_sk;
+
+-- APPROACH 2: Price Bridge Table (RECOMMENDED)
+-- Use when: Prices change frequently
+CREATE TABLE dim_product_current (
+    product_key INT PRIMARY KEY,
+    product_id INT,
+    product_name VARCHAR(500),
+    current_price DECIMAL(10,2)
+);
+
+CREATE TABLE bridge_product_price_history (
+    product_key INT,
+    price DECIMAL(10,2),
+    effective_date DATE,
+    expiration_date DATE,
+    PRIMARY KEY (product_key, effective_date)
+);
+
+-- Fact table has simple key
+CREATE TABLE fact_sales_with_bridge (
+    sales_key INT,
+    product_key INT,
+    sale_date DATE,
+    amount DECIMAL(12,2)
+);
+
+-- Query joins bridge for historical price
+SELECT 
+    s.sales_key,
+    p.product_name,
+    bh.price as price_at_purchase,
+    s.amount
+FROM fact_sales_with_bridge s
+JOIN dim_product_current p ON s.product_key = p.product_key
+JOIN bridge_product_price_history bh ON p.product_key = bh.product_key
+  AND s.sale_date BETWEEN bh.effective_date AND bh.expiration_date;
+
+-- APPROACH 3: Compact - Store only when price CHANGES
+-- Use when: Prices very stable (changes 1x per year)
+CREATE TABLE dim_product_with_price_spine (
+    product_key INT,
+    product_id INT,
+    price DECIMAL(10,2),
+    
+    -- Spine: next_price_date tells us when this price expires
+    effective_date DATE,
+    next_price_date DATE  -- When does this price end?
+);
+
+SELECT 
+    s.sales_key,
+    p.product_id,
+    dp.price,
+    s.amount
+FROM fact_sales_with_bridge s
+JOIN dim_product_current p ON s.product_key = p.product_key
+JOIN dim_product_with_price_spine dp 
+    ON p.product_key = dp.product_key
+    AND s.sale_date >= dp.effective_date
+    AND s.sale_date < COALESCE(dp.next_price_date, '9999-12-31');
 ```
 
-**Interview Answer:** "For modern product companies, I'd recommend ELT with Snowflake/BigQuery and dbt because it's faster to implement, more flexible, and the warehouse is optimized for transformation queries."
+**Interview Comparison:**
+
+| Approach | Storage | Query Speed | Ease |
+|----------|---------|-------------|------|
+| SCD Type 2 | High (many versions) | Fast (direct join) | Easy |
+| Bridge Table | Medium | Medium | Medium |
+| Price Spine | Low | Slow (range condition) | Hard |
+
+**Recommendation:** For most product companies, use **Price Bridge Table** - balances all three factors.
 
 ---
 
-## 🐍 PYTHON QUESTIONS (1-2)
+## 🐍 PYTHON QUESTION (1)
 
-### Q11: Build a Data Pipeline Script for Real-Time Metrics
+### Q11: Build a Real-Time Data Quality & Anomaly Detection System
 
 **Real Product Company Scenario:**
-Your analytics team needs to track feature adoption metrics every hour. Build a Python script that:
-1. Pulls data from multiple APIs
-2. Transforms it
-3. Uploads to warehouse
-4. Sends alerts on anomalies
+You have 50+ data sources feeding your warehouse. How do you detect issues (missing data, spikes, schema changes) in real-time?
 
 ```python
-import requests
 import pandas as pd
+import numpy as np
 from datetime import datetime, timedelta
 import logging
+from sqlalchemy import create_engine, inspect
+import requests
 
-class MetricsPipeline:
-    def __init__(self, api_keys):
-        self.api_keys = api_keys
+class RealtimeDataQualityMonitor:
+    def __init__(self, warehouse_conn_string, slack_webhook):
+        self.engine = create_engine(warehouse_conn_string)
+        self.slack_webhook = slack_webhook
         self.logger = logging.getLogger(__name__)
     
-    def extract_data(self):
-        """Fetch from multiple sources"""
-        # From Segment (CDP)
-        segment_data = requests.get(
-            'https://api.segment.com/v1/sources',
-            auth=('workspace_token', '')
-        ).json()
+    def check_table_freshness(self, table_name, timestamp_column, max_age_hours=24):
+        """Check if table was updated recently"""
+        query = f"""
+            SELECT MAX({timestamp_column}) as latest_update
+            FROM {table_name}
+        """
         
-        # From Stripe
-        stripe_revenue = requests.get(
-            'https://api.stripe.com/v1/charges',
-            params={'limit': 100, 'created[gte]': int((datetime.now() - timedelta(hours=1)).timestamp())},
-            headers={'Authorization': f'Bearer {self.api_keys["stripe"]}'}
-        ).json()
+        result = pd.read_sql(query, self.engine)
+        latest = result['latest_update'].iloc[0]
+        age_hours = (datetime.now() - latest).total_seconds() / 3600
         
-        return segment_data, stripe_revenue
-    
-    def transform_data(self, segment_data, stripe_data):
-        """Clean and standardize"""
-        # Convert to DataFrames
-        df_segment = pd.DataFrame(segment_data.get('sources', []))
-        df_stripe = pd.DataFrame(stripe_data.get('data', []))
+        alert = age_hours > max_age_hours
         
-        # Standardize timestamps
-        df_segment['recorded_at'] = pd.to_datetime(df_segment['created_at'])
-        df_stripe['created'] = pd.to_datetime(df_stripe['created'], unit='s')
-        
-        # Calculate hourly metrics
-        metrics = {
-            'timestamp': datetime.now(),
-            'revenue_1h': df_stripe['amount'].sum() / 100,  # Stripe uses cents
-            'transactions_1h': len(df_stripe),
-            'segment_events': len(df_segment)
+        return {
+            'table': table_name,
+            'latest_update': latest,
+            'age_hours': round(age_hours, 2),
+            'is_stale': alert,
+            'status': '🔴 STALE' if alert else '✅ FRESH'
         }
-        
-        return pd.DataFrame([metrics])
     
-    def load_to_warehouse(self, df):
-        """Upload to Snowflake/BigQuery"""
-        # Example: BigQuery
-        from google.cloud import bigquery
-        client = bigquery.Client()
-        job = client.load_table_from_dataframe(
-            df,
-            'project.dataset.metrics_hourly'
-        )
-        job.result()  # Wait for completion
-    
-    def detect_anomalies(self, df):
-        """Alert on unusual values"""
-        recent_avg = df['revenue_1h'].tail(24).mean()
-        current = df['revenue_1h'].iloc[-1]
+    def check_row_count_anomaly(self, table_name, expected_daily_rows=1000):
+        """Alert if row count deviates significantly from baseline"""
+        query = f"""
+            SELECT 
+                DATE(created_at) as date,
+                COUNT(*) as row_count
+            FROM {table_name}
+            WHERE DATE(created_at) >= CURRENT_DATE - INTERVAL 30 DAY
+            GROUP BY DATE(created_at)
+        """
         
-        if abs(current - recent_avg) / recent_avg > 0.5:  # 50% deviation
-            self.logger.warning(f"Revenue anomaly: {current} vs {recent_avg}")
-            # Send Slack alert
+        df = pd.read_sql(query, self.engine)
+        
+        # Calculate baseline (exclude anomalies)
+        baseline = df['row_count'].quantile(0.5)  # Median
+        std_dev = df['row_count'].std()
+        
+        # Check today
+        today_row = df.iloc[-1]
+        today_count = today_row['row_count']
+        z_score = (today_count - baseline) / std_dev if std_dev > 0 else 0
+        
+        alert = abs(z_score) > 3  # 3 std devs = significant anomaly
+        
+        return {
+            'table': table_name,
+            'date': today_row['date'],
+            'row_count': today_count,
+            'baseline': round(baseline),
+            'z_score': round(z_score, 2),
+            'is_anomaly': alert,
+            'status': '🚨 ANOMALY' if alert else '✅ NORMAL'
+        }
+    
+    def check_null_percentage(self, table_name, critical_columns, max_null_pct=5):
+        """Check for unexpected NULL values"""
+        columns_str = ', '.join([f"{col}, " for col in critical_columns])
+        columns_str = columns_str[:-2]  # Remove trailing comma
+        
+        query = f"""
+            SELECT 
+                {columns_str}
+            FROM {table_name}
+            WHERE DATE(created_at) = CURRENT_DATE
+        """
+        
+        df = pd.read_sql(query, self.engine)
+        null_check = {}
+        
+        for col in critical_columns:
+            null_pct = (df[col].isnull().sum() / len(df) * 100) if len(df) > 0 else 0
+            alert = null_pct > max_null_pct
+            
+            null_check[col] = {
+                'null_percentage': round(null_pct, 2),
+                'is_alert': alert,
+                'status': '🔴 HIGH NULLS' if alert else '✅ OK'
+            }
+        
+        return {'table': table_name, 'columns': null_check}
+    
+    def check_schema_drift(self, table_name, expected_columns):
+        """Alert if columns were added/removed unexpectedly"""
+        inspector = inspect(self.engine)
+        actual_columns = set([col['name'] for col in inspector.get_columns(table_name)])
+        expected = set(expected_columns)
+        
+        missing = expected - actual_columns
+        extra = actual_columns - expected
+        
+        alert = len(missing) > 0 or len(extra) > 0
+        
+        return {
+            'table': table_name,
+            'missing_columns': list(missing) if missing else None,
+            'unexpected_columns': list(extra) if extra else None,
+            'is_drift': alert,
+            'status': '🚨 SCHEMA CHANGE' if alert else '✅ SCHEMA OK'
+        }
+    
+    def check_duplicate_keys(self, table_name, key_columns):
+        """Check for unexpected duplicates"""
+        cols_str = ', '.join(key_columns)
+        
+        query = f"""
+            SELECT 
+                {cols_str},
+                COUNT(*) as duplicate_count
+            FROM {table_name}
+            WHERE DATE(created_at) = CURRENT_DATE
+            GROUP BY {cols_str}
+            HAVING COUNT(*) > 1
+        """
+        
+        df = pd.read_sql(query, self.engine)
+        
+        total_duplicates = df['duplicate_count'].sum() if len(df) > 0 else 0
+        alert = total_duplicates > 0
+        
+        return {
+            'table': table_name,
+            'total_duplicate_records': total_duplicates,
+            'duplicate_groups': len(df),
+            'is_alert': alert,
+            'status': '🔴 DUPLICATES FOUND' if alert else '✅ NO DUPLICATES'
+        }
+    
+    def run_all_checks(self, config):
+        """Run comprehensive data quality suite"""
+        all_results = []
+        
+        for table_config in config:
+            table_name = table_config['name']
+            
+            try:
+                # Freshness check
+                freshness = self.check_table_freshness(
+                    table_name,
+                    table_config['timestamp_col'],
+                    table_config.get('max_age_hours', 24)
+                )
+                all_results.append(freshness)
+                
+                # Row count anomaly
+                if 'expected_daily_rows' in table_config:
+                    anomaly = self.check_row_count_anomaly(
+                        table_name,
+                        table_config['expected_daily_rows']
+                    )
+                    all_results.append(anomaly)
+                
+                # NULL check
+                if 'critical_columns' in table_config:
+                    nulls = self.check_null_percentage(
+                        table_name,
+                        table_config['critical_columns']
+                    )
+                    all_results.append(nulls)
+                
+                # Schema drift
+                if 'expected_columns' in table_config:
+                    schema = self.check_schema_drift(
+                        table_name,
+                        table_config['expected_columns']
+                    )
+                    all_results.append(schema)
+                
+                # Duplicates
+                if 'key_columns' in table_config:
+                    dupes = self.check_duplicate_keys(
+                        table_name,
+                        table_config['key_columns']
+                    )
+                    all_results.append(dupes)
+                    
+            except Exception as e:
+                self.logger.error(f"Error checking {table_name}: {e}")
+                all_results.append({
+                    'table': table_name,
+                    'status': f'❌ ERROR: {str(e)}'
+                })
+        
+        return all_results
+    
+    def send_slack_alert(self, results):
+        """Send Slack notification for failures"""
+        failures = [r for r in results if r.get('is_alert') or r.get('is_stale') or r.get('is_drift')]
+        
+        if failures:
+            message = f"🚨 *Data Quality Alerts* ({len(failures)} issues)\n\n"
+            for f in failures:
+                message += f"• {f.get('status', 'Unknown issue')}\n"
+            
             requests.post(
-                'https://hooks.slack.com/...',
-                json={'text': f'Revenue alert: {current}'}
+                self.slack_webhook,
+                json={'text': message}
             )
-    
-    def run(self):
-        """Execute full pipeline"""
-        try:
-            segment, stripe = self.extract_data()
-            df = self.transform_data(segment, stripe)
-            self.load_to_warehouse(df)
-            self.detect_anomalies(df)
-            self.logger.info("Pipeline completed successfully")
-        except Exception as e:
-            self.logger.error(f"Pipeline failed: {e}")
-            raise
 
-# Schedule with Airflow or GitHub Actions
-if __name__ == "__main__":
-    pipeline = MetricsPipeline({
-        'stripe': 'sk_...',
-        'segment': 'workspace_...',
-    })
-    pipeline.run()
+# CONFIG FOR DAILY RUN
+config = [
+    {
+        'name': 'fact_orders',
+        'timestamp_col': 'created_at',
+        'max_age_hours': 2,
+        'expected_daily_rows': 50000,
+        'critical_columns': ['order_id', 'customer_id', 'amount'],
+        'key_columns': ['order_id'],
+        'expected_columns': ['order_id', 'customer_id', 'amount', 'created_at']
+    },
+    {
+        'name': 'fact_events',
+        'timestamp_col': 'event_timestamp',
+        'max_age_hours': 1,  # Real-time
+        'expected_daily_rows': 10000000,
+        'critical_columns': ['user_id', 'event_type'],
+        'key_columns': ['event_id']
+    }
+]
+
+# RUN
+monitor = RealtimeDataQualityMonitor(
+    'snowflake://account.region/db/schema',
+    'https://hooks.slack.com/...'
+)
+results = monitor.run_all_checks(config)
+monitor.send_slack_alert(results)
+
+print(f"\n✅ Checks completed. {len([r for r in results if 'status' in r and '✅' in r.get('status', '')])}/{len(results)} passed")
 ```
 
 ---
 
-## 🎯 KEY TAKEAWAYS FOR PRODUCT COMPANIES
-1. **Real-time vs Batch**: Know when to use each
-2. **Multi-source data**: ETL/ELT to consolidate
-3. **Customer segmentation**: Critical for growth
-4. **Performance**: Dashboards must load in <3 seconds
-5. **Data quality**: Single source of truth
+## 🎯 KEY TAKEAWAYS (Day 2)
 
-## 📝 INTERVIEW SCENARIO SUMMARY
-- ✅ Real-time dashboard design
-- ✅ Customer segmentation/profiling
-- ✅ Multi-tenant architecture
-- ✅ Cohort analysis
-- ✅ Performance debugging
-- ✅ Data warehouse architecture
-- ✅ Python data pipeline
+✅ **ALLEXCEPT** - Master context manipulation  
+✅ **TREATAS** - Advanced lookups without relationships  
+✅ **Rolling Windows** - Moving averages & trends  
+✅ **Window Functions** - LAG/LEAD for comparisons  
+✅ **Funnel Analysis** - Conversion tracking  
+✅ **Query Optimization** - Indexes, partitioning, materialized views  
+✅ **Dimensional Modeling** - Multi-channel retail design  
+✅ **SCD Strategies** - Trade-offs for large-scale data  
+✅ **Data Quality** - Automated real-time monitoring  
+
+---
+
+## 🚀 INTERVIEW READINESS AFTER DAY 2
+
+You can now:
+- ✅ Design real-time dashboards
+- ✅ Optimize queries from 30min → 1sec
+- ✅ Build dimensional models at scale
+- ✅ Debug data quality issues proactively
+- ✅ Handle advanced DAX scenarios
+
+**Progress:** 44 interview questions completed (11 questions/day × 4 days)  
+**Next:** Day 3 brings machine learning integration and A/B testing analytics
