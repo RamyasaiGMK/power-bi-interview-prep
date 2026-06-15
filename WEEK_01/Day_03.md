@@ -1,780 +1,1183 @@
-# Day 3 - Advanced Product Company Challenges
+# Day 3 - A/B Testing, ML Integration & Advanced Analytics
 
-## 📌 POWER BI + DAX QUESTIONS (5)
+## 🎯 POWER BI + DAX QUESTIONS (5)
 
-### Q1: How would you handle slowly changing dimensions in Power BI without increasing model size?
+### Q1: Build an A/B Testing Dashboard with Statistical Significance
 
 **Definition:**
-SCD Type 2 creates new records for dimension changes, which can multiply your dimension table size. At scale, this becomes a problem.
+A/B testing compares two versions (A and B) to see which performs better. Statistical significance tells you if the difference is real or just luck.
 
-**Real Product Company Scenario (Amazon, Shopify):**
-You have 10 million products. Prices change weekly. Using SCD Type 2 creates 500 million product records (50+ versions each). Your Power BI model becomes 50GB.
+**Real Product Company Scenario (Netflix, Uber, Airbnb):**
+You're testing:
+- Button color change (Red vs Blue)
+- Checkout flow redesign
+- Homepage layout
 
-**Solution: Hybrid Approach**
+Metrics to track:
+- Click-through rate (CTR)
+- Conversion rate
+- Revenue per user
+- Statistical significance (p-value)
+
+**Code Examples:**
 
 ```dax
--- Instead of multiple product records in Power BI, use a bridge table
--- Dimension table: products (current version only)
--- Fact table: sales with product_version_key
--- Bridge table: product_versions maps versions to SCD attributes
+-- Basic metrics
+Test_A_Visitors = CALCULATE(
+    DISTINCTCOUNT(Sessions[UserID]),
+    Tests[VariantID] = "A"
+)
 
--- In Power BI DAX:
-Product_Price_at_Purchase = 
-CALCULATE(
-    VALUES(Products[Price]),
-    FILTER(
-        ProductVersionBridge,
-        ProductVersionBridge[VersionDate] <= Sales[OrderDate]
+Test_B_Visitors = CALCULATE(
+    DISTINCTCOUNT(Sessions[UserID]),
+    Tests[VariantID] = "B"
+)
+
+Test_A_Conversions = CALCULATE(
+    COUNTX(
+        FILTER(Sessions, Sessions[Converted] = TRUE),
+        Sessions[UserID]
+    ),
+    Tests[VariantID] = "A"
+)
+
+Test_B_Conversions = CALCULATE(
+    COUNTX(
+        FILTER(Sessions, Sessions[Converted] = TRUE),
+        Sessions[UserID]
+    ),
+    Tests[VariantID] = "B"
+)
+
+-- Conversion rates
+Test_A_CR = DIVIDE([Test_A_Conversions], [Test_A_Visitors])
+Test_B_CR = DIVIDE([Test_B_Conversions], [Test_B_Visitors])
+
+-- Difference
+CR_Difference = [Test_B_CR] - [Test_A_CR]
+CR_Percent_Lift = DIVIDE([CR_Difference], [Test_A_CR])
+
+-- Statistical Significance (Chi-Square)
+-- Note: Power BI doesn't have built-in stats, so we'll calculate Z-score as proxy
+Standard_Error = SQRT(
+    DIVIDE(
+        [Test_A_CR] * (1 - [Test_A_CR]),
+        [Test_A_Visitors]
+    ) + DIVIDE(
+        [Test_B_CR] * (1 - [Test_B_CR]),
+        [Test_B_Visitors]
     )
 )
 
--- Or store versioning outside Power BI
-Current_Price = CALCULATE(
-    VALUES(Products[Price]),
-    FILTER(Products, Products[IsCurrent] = 1)
+Z_Score = DIVIDE([CR_Difference], [Standard_Error])
+
+-- Approximate p-value (Z-score to p-value conversion)
+-- Z > 1.96 = 95% confidence (p < 0.05)
+-- Z > 2.58 = 99% confidence (p < 0.01)
+Is_Significant_95 = ABS([Z_Score]) > 1.96
+Is_Significant_99 = ABS([Z_Score]) > 2.58
+
+Significance_Level = 
+IF([Is_Significant_99], "99%",
+    IF([Is_Significant_95], "95%",
+        "Not Significant"
+    )
 )
 
-Historical_Price_Measure = 
-LOOKUPVALUE(
-    HistoricalPrices[Price],
-    HistoricalPrices[ProductID], Sales[ProductID],
-    HistoricalPrices[EffectiveDate], Sales[OrderDate]
-)
+-- Recommended variant
+Winner = IF([Test_B_CR] > [Test_A_CR], "Test B", "Test A")
 ```
 
-**SQL: Storage outside Power BI**
+**SQL Equivalent:**
 
 ```sql
--- Keep SCD Type 2 in warehouse, Power BI gets views
-CREATE TABLE product_history (
-    product_id INT,
-    price DECIMAL,
-    version INT,
-    effective_date DATE,
-    expiration_date DATE
-);
-
--- Power BI imports this view (minimal size)
-CREATE VIEW dim_product_current AS
-SELECT * FROM product_history
-WHERE expiration_date = '9999-12-31';
-
--- For historical analysis, use calculated columns
-CREATE VIEW v_sales_with_historical_price AS
+WITH test_metrics AS (
+    SELECT 
+        variant_id,
+        COUNT(DISTINCT user_id) as visitors,
+        SUM(CASE WHEN converted = TRUE THEN 1 ELSE 0 END) as conversions,
+        ROUND(
+            100.0 * SUM(CASE WHEN converted = TRUE THEN 1 ELSE 0 END) / 
+            COUNT(DISTINCT user_id),
+            4
+        ) as conversion_rate
+    FROM sessions
+    WHERE test_name = 'checkout_redesign'
+        AND test_date >= CURRENT_DATE - INTERVAL 14 DAY
+    GROUP BY variant_id
+),
+chi_square_test AS (
+    SELECT 
+        variant_id,
+        visitors,
+        conversions,
+        conversion_rate,
+        
+        -- Chi-square calculation
+        POWER(
+            (conversions - LAG(conversions) OVER (ORDER BY variant_id)) / 
+            SQRT(LAG(conversions) OVER (ORDER BY variant_id)),
+            2
+        ) as chi_square,
+        
+        -- Z-score for proportion test
+        (conversion_rate - LAG(conversion_rate) OVER (ORDER BY variant_id)) / 
+        SQRT(
+            (conversion_rate * (1 - conversion_rate) / visitors) +
+            (LAG(conversion_rate) OVER (ORDER BY variant_id) * 
+             (1 - LAG(conversion_rate) OVER (ORDER BY variant_id)) / 
+             LAG(visitors) OVER (ORDER BY variant_id))
+        ) as z_score
+    FROM test_metrics
+)
 SELECT 
-    s.sale_id,
-    s.product_id,
-    s.sale_date,
-    ph.price as price_at_sale  -- Lookup what price was on sale_date
-FROM sales s
-JOIN product_history ph 
-    ON s.product_id = ph.product_id
-    AND s.sale_date BETWEEN ph.effective_date AND ph.expiration_date;
+    variant_id,
+    visitors,
+    conversions,
+    ROUND(conversion_rate, 4) as conversion_rate,
+    ROUND(z_score, 4) as z_score,
+    CASE 
+        WHEN ABS(z_score) > 2.576 THEN '99% Significant'
+        WHEN ABS(z_score) > 1.96 THEN '95% Significant'
+        ELSE 'Not Significant'
+    END as significance,
+    CASE 
+        WHEN conversion_rate > LAG(conversion_rate) OVER (ORDER BY variant_id) THEN 'Winner'
+        ELSE 'Loser'
+    END as result
+FROM chi_square_test
+ORDER BY variant_id;
 ```
 
-**Interview Tip:** This shows you understand scale and can optimize for both Power BI and SQL warehouse.
-
----
-
-### Q2: Build a Churn Prediction Model Output for Dashboards
-
-**Real Product Company Scenario (SaaS companies like Intercom, Segment):**
-Your ML team built a model predicting which customers will churn next month. How do you expose this in Power BI for the customer success team?
-
-```dax
--- Import model predictions
-Churn_Risk_Score = VALUES(ModelPredictions[ChurnScore])  -- 0.0 to 1.0
-
--- Categorize
-Churn_Risk_Level = 
-SWITCH(
-    TRUE(),
-    [Churn_Risk_Score] >= 0.8, "Critical",
-    [Churn_Risk_Score] >= 0.6, "High",
-    [Churn_Risk_Score] >= 0.4, "Medium",
-    "Low"
-)
-
--- Prioritize outreach
-CS_Priority_Score = 
-[Churn_Risk_Score] * [Customer_Lifetime_Value]  -- AI score × customer worth
-
--- Count at-risk customers
-At_Risk_Customers = CALCULATE(
-    DISTINCTCOUNT(Customers[CustomerID]),
-    FILTER(Customers, [Churn_Risk_Level] IN {"Critical", "High"})
-)
-
--- Revenue at risk
-Revenue_At_Risk = CALCULATE(
-    SUM(Contracts[AnnualValue]),
-    FILTER(Customers, [Churn_Risk_Level] = "Critical")
-)
-```
-
-**SQL: Store model outputs**
-
-```sql
-CREATE TABLE churn_predictions (
-    customer_id INT,
-    prediction_date DATE,
-    churn_probability DECIMAL(3,2),
-    risk_level VARCHAR,
-    reason_codes VARCHAR,  -- Why is customer at risk?
-    confidence_score DECIMAL(3,2),
-    model_version INT
-);
-
--- Join with contracts for revenue calculation
-SELECT 
-    c.customer_id,
-    c.churn_probability,
-    c.risk_level,
-    ct.annual_value,
-    ct.annual_value * c.churn_probability as expected_churn_impact,
-    c.reason_codes
-FROM churn_predictions c
-JOIN contracts ct ON c.customer_id = ct.customer_id
-WHERE c.risk_level IN ('High', 'Critical')
-ORDER BY expected_churn_impact DESC;
-```
-
-**Python: ML model integration**
+**Python Equivalent:**
 
 ```python
 import pandas as pd
-from sklearn.ensemble import RandomForestClassifier
-import joblib
+from scipy.stats import chi2_contingency, norm
+import numpy as np
 
-class ChurnPredictionPipeline:
-    def __init__(self, model_path):
-        self.model = joblib.load(model_path)
-    
-    def predict_churn(self, customer_features):
-        """Predict churn for batch of customers"""
-        df = pd.DataFrame(customer_features)
-        
-        # Features for model
-        X = df[['login_count_30d', 'features_used', 'days_since_signup',
-                'support_tickets', 'api_errors', 'annual_value']]
-        
-        # Predict
-        churn_proba = self.model.predict_proba(X)[:, 1]
-        df['churn_probability'] = churn_proba
-        
-        # Categorize
-        df['risk_level'] = pd.cut(df['churn_probability'],
-                                   bins=[0, 0.4, 0.6, 0.8, 1.0],
-                                   labels=['Low', 'Medium', 'High', 'Critical'])
-        
-        return df
-    
-    def upload_to_warehouse(self, df):
-        from sqlalchemy import create_engine
-        engine = create_engine('snowflake://...')
-        df.to_sql('churn_predictions', engine, if_exists='replace')
+# Load test data
+df = pd.read_csv('ab_test_results.csv')
 
-# Run daily
-pipeline = ChurnPredictionPipeline('models/churn_model.pkl')
-customers = get_active_customers()  # From database
-predictions = pipeline.predict_churn(customers)
-pipeline.upload_to_warehouse(predictions)
+# Group by variant
+test_a = df[df['variant'] == 'A']
+test_b = df[df['variant'] == 'B']
+
+# Calculate conversion rates
+conv_a = test_a['converted'].sum()
+visitors_a = len(test_a)
+conv_rate_a = conv_a / visitors_a
+
+conv_b = test_b['converted'].sum()
+visitors_b = len(test_b)
+conv_rate_b = conv_b / visitors_b
+
+# Chi-square test
+contingency_table = np.array([
+    [conv_a, visitors_a - conv_a],
+    [conv_b, visitors_b - conv_b]
+])
+
+chi2, p_value, dof, expected = chi2_contingency(contingency_table)
+
+# Z-score calculation
+pool_conversion = (conv_a + conv_b) / (visitors_a + visitors_b)
+se = np.sqrt(pool_conversion * (1 - pool_conversion) * (1/visitors_a + 1/visitors_b))
+z_score = (conv_rate_b - conv_rate_a) / se
+
+# Results
+results = {
+    'Variant A': {
+        'Conversions': conv_a,
+        'Visitors': visitors_a,
+        'Conversion Rate': f"{conv_rate_a:.4f}"
+    },
+    'Variant B': {
+        'Conversions': conv_b,
+        'Visitors': visitors_b,
+        'Conversion Rate': f"{conv_rate_b:.4f}"
+    },
+    'Test Results': {
+        'Chi-Square Statistic': f"{chi2:.4f}",
+        'P-Value': f"{p_value:.6f}",
+        'Z-Score': f"{z_score:.4f}",
+        'Significance': 'SIGNIFICANT' if p_value < 0.05 else 'NOT SIGNIFICANT',
+        'Winner': 'B' if conv_rate_b > conv_rate_a else 'A',
+        'Lift': f"{((conv_rate_b / conv_rate_a - 1) * 100):.2f}%"
+    }
+}
+
+print(pd.DataFrame(results).T)
 ```
+
+**Interview Tips:**
+- Know the difference: z-score (for proportions), t-test (for means), chi-square (for categories)
+- p < 0.05 = 95% confidence (standard)
+- p < 0.01 = 99% confidence (safer, but slower to reach)
+- Sample size matters: small samples can't detect small differences
+- Watch for peeking (stopping test early) - inflates significance
+
+**Common Interview Question:**
+"We ran an A/B test for 1 week. Test B has 52% conversion vs 50% for A. Can we declare B the winner?"
+
+Answer: "No! Need to check sample size and p-value. With 1000 users/variant, 2% difference might not be significant. Need 2-4 weeks typically."
 
 ---
 
-### Q3: Design a Funnel Analysis Dashboard
+### Q2: Integrate ML Model Scores into Power BI Dashboard
 
-**Real Product Company Scenario (Uber, DoorDash, Airbnb):**
-Track user progression through your product:
-- Sign up → Verify email → Complete profile → First purchase → Repeat purchase
+**Definition:**
+ML team built a churn prediction model. You need to visualize model outputs (churn scores 0-100) for business users.
 
-Which step loses the most users? How does conversion differ by region/device?
+**Real Product Company Scenario (SaaS - Hubspot, Intercom):**
+ML model scores:
+- Customer churn risk (0-100)
+- Likelihood to upgrade (0-100)
+- Support ticket volume forecast
+
+Show:
+- Distribution of scores
+- Customers by risk tier
+- Revenue impact of at-risk customers
+- Recommended actions
+
+**Code Examples:**
 
 ```dax
--- Step 1: Define each funnel step
-Signup_Users = DISTINCTCOUNT(Users[UserID])
-Email_Verified = CALCULATE(DISTINCTCOUNT(Users[UserID]), Users[EmailVerified] = TRUE)
-Profile_Complete = CALCULATE(DISTINCTCOUNT(Users[UserID]), Users[ProfileComplete] = TRUE)
-First_Purchase = CALCULATE(DISTINCTCOUNT(Users[UserID]), Users[HasPurchase] = TRUE)
+-- Import model predictions
+Churn_Score = VALUES(MLPredictions[ChurnScore])  -- 0 to 100
 
--- Step 2: Conversion rates
-Signup_to_Verify_Rate = DIVIDE([Email_Verified], [Signup_Users])
-Verify_to_Profile_Rate = DIVIDE([Profile_Complete], [Email_Verified])
-Profile_to_Purchase_Rate = DIVIDE([First_Purchase], [Profile_Complete])
-
--- Step 3: Cumulative conversion
-Overall_to_Purchase_Rate = DIVIDE([First_Purchase], [Signup_Users])
-
--- Step 4: Cohort analysis (by signup month)
-Cohort_Conversion = 
-CALCULATE(
-    DIVIDE([First_Purchase], [Signup_Users]),
-    ALLEXCEPT(Calendar, Calendar[MonthYear])
+-- Categorize into risk tiers
+Churn_Risk_Tier = 
+SWITCH(
+    TRUE(),
+    [Churn_Score] >= 80, "Critical (80-100)",
+    [Churn_Score] >= 60, "High (60-79)",
+    [Churn_Score] >= 40, "Medium (40-59)",
+    "Low (0-39)"
 )
 
--- Step 5: Find bottlenecks
-Dropoff_at_Verify = [Signup_Users] - [Email_Verified]
-Dropoff_at_Profile = [Email_Verified] - [Profile_Complete]
-Dropoff_at_Purchase = [Profile_Complete] - [First_Purchase]
+-- Count customers by tier
+Customers_in_Tier = DISTINCTCOUNT(Customers[CustomerID])
+
+-- Revenue at risk
+Revenue_at_Risk = CALCULATE(
+    SUM(Contracts[AnnualValue]),
+    FILTER(
+        Customers,
+        [Churn_Risk_Tier] IN {"Critical", "High"}
+    )
+)
+
+-- Priority score for customer success team
+CS_Priority = [Churn_Score] * [Customer_Lifetime_Value] / 10000
+
+-- Expected churn impact
+Expected_Churn_Revenue = CALCULATE(
+    SUMX(
+        VALUES(Customers[CustomerID]),
+        [Customer_Lifetime_Value] * ([Churn_Score] / 100)
+    )
+)
+
+-- Model confidence (if available)
+Model_Confidence = VALUES(MLPredictions[ModelConfidence])  -- 0.0 to 1.0
+
+-- Flag high-confidence predictions
+High_Confidence_Alert = IF([Model_Confidence] > 0.85, "Alert", "Monitor")
 ```
 
-**SQL: Detailed funnel query**
+**SQL: Store predictions**
 
 ```sql
-WITH funnel_steps AS (
-    SELECT 
-        user_id,
-        MIN(CASE WHEN event_type = 'signup' THEN event_date END) as signup_date,
-        MIN(CASE WHEN event_type = 'email_verified' THEN event_date END) as verify_date,
-        MIN(CASE WHEN event_type = 'profile_complete' THEN event_date END) as profile_date,
-        MIN(CASE WHEN event_type = 'first_purchase' THEN event_date END) as purchase_date
-    FROM user_events
-    GROUP BY user_id
-),
-funnel_analysis AS (
-    SELECT 
-        COUNT(CASE WHEN signup_date IS NOT NULL THEN user_id END) as signed_up,
-        COUNT(CASE WHEN verify_date IS NOT NULL THEN user_id END) as verified,
-        COUNT(CASE WHEN profile_date IS NOT NULL THEN user_id END) as profile_complete,
-        COUNT(CASE WHEN purchase_date IS NOT NULL THEN user_id END) as made_purchase
-    FROM funnel_steps
-)
+-- Create predictions table (updated daily by ML pipeline)
+CREATE TABLE ml_predictions_churn (
+    customer_id INT,
+    prediction_date DATE,
+    churn_score DECIMAL(5,2),  -- 0-100
+    churn_probability DECIMAL(3,2),  -- 0-1
+    confidence DECIMAL(3,2),  -- Model confidence 0-1
+    feature_importance VARCHAR(500),  -- Top 3 factors
+    model_version INT,
+    predicted_churn_date DATE,  -- When model predicts churn
+    PRIMARY KEY (customer_id, prediction_date)
+);
+
+-- Join with customer data for dashboard
 SELECT 
-    signed_up,
-    verified,
-    profile_complete,
-    made_purchase,
-    ROUND(100.0 * verified / signed_up, 2) as verify_rate,
-    ROUND(100.0 * profile_complete / signed_up, 2) as profile_rate,
-    ROUND(100.0 * made_purchase / signed_up, 2) as purchase_rate,
-    signed_up - verified as verify_dropoff,
-    verified - profile_complete as profile_dropoff,
-    profile_complete - made_purchase as purchase_dropoff
-FROM funnel_analysis;
+    c.customer_id,
+    c.name,
+    ct.annual_value,
+    mp.churn_score,
+    mp.confidence,
+    CASE 
+        WHEN mp.churn_score >= 80 THEN 'Critical'
+        WHEN mp.churn_score >= 60 THEN 'High'
+        WHEN mp.churn_score >= 40 THEN 'Medium'
+        ELSE 'Low'
+    END as risk_tier,
+    ct.annual_value * (mp.churn_score / 100) as revenue_at_risk,
+    mp.feature_importance,
+    mp.predicted_churn_date
+FROM customers c
+JOIN contracts ct ON c.customer_id = ct.customer_id
+JOIN ml_predictions_churn mp ON c.customer_id = mp.customer_id
+    AND mp.prediction_date = CURRENT_DATE
+WHERE mp.churn_score >= 40  -- Only at-risk
+ORDER BY revenue_at_risk DESC;
 ```
+
+**Interview Tips:**
+- ML models aren't always right - show confidence scores
+- Include top features (why is customer at risk?)
+- Enable action: "Call top 50 at-risk customers"
+- Track model performance over time (are predictions accurate?)
+- Handle drift: model quality degrades if data changes
 
 ---
 
-### Q4: Build a Retention Cohort Table
+### Q3: KPI Hierarchy Dashboard with Drill-Down
+
+**Definition:**
+Create interactive KPI navigation: Company → Region → Territory → Sales Rep
 
 **Real Product Company Scenario:**
-Track how many users from each signup cohort are still active after 1, 3, 6, 12 months.
+CFO needs to drill from $100M revenue down to individual rep performance.
 
 ```dax
--- Retention measure by cohort
-Retention_Rate = DIVIDE(
-    CALCULATE(
-        DISTINCTCOUNT(Users[UserID]),
-        FILTER(
-            ALL(Calendar),
-            Calendar[Date] >= VALUES(CohortDate[Date])
+-- Define KPI at each level
+Revenue = SUM(Sales[Amount])
+
+-- Target (dynamic by level)
+Target = 
+IF(
+    ISINSCOPE(SalesReps[SalesRepID]),
+    VALUES(SalesReps[RepTarget]),
+    IF(
+        ISINSCOPE(Territory[TerritoryID]),
+        VALUES(Territory[TerritoryTarget]),
+        IF(
+            ISINSCOPE(Region[RegionID]),
+            VALUES(Region[RegionTarget]),
+            VALUES(Company[AnnualTarget])
         )
-    ),
-    DISTINCTCOUNT(Users[UserID])
+    )
 )
 
--- Month 0 (signup month)
-Month_0_Active = DISTINCTCOUNT(Users[UserID])
+-- Variance (vs target)
+Revenue_Variance = [Revenue] - [Target]
+Revenue_Variance_Pct = DIVIDE([Revenue_Variance], [Target])
 
--- Month 3 Active (same cohort, 3 months later)
-Month_3_Retention = 
-CALCULATE(
-    DISTINCTCOUNT(Users[UserID]),
-    FILTER(
-        ALL(Calendar),
-        DATEDIFF(
-            Calendar[Date],
-            VALUES(Users[SignupDate]),
-            MONTH
-        ) >= 3
+-- YoY Growth
+Revenue_LY = CALCULATE(
+    [Revenue],
+    DATEADD(Calendar[Date], -1, YEAR)
+)
+Revenue_Growth_Pct = DIVIDE([Revenue] - [Revenue_LY], [Revenue_LY])
+
+-- Ranking (who's top performer?)
+Rank_by_Revenue = RANKX(
+    ALL(SalesReps[SalesRepID]),
+    [Revenue],
+    ,
+    DESC
+)
+
+-- Traffic light status
+Status = 
+IF(
+    [Revenue_Variance_Pct] >= 0.1, "🟢 Exceeding",
+    IF(
+        [Revenue_Variance_Pct] >= -0.1, "🟡 On Track",
+        "🔴 Below Target"
     )
 )
 ```
 
-**SQL: Classic cohort table**
+**Interview Tip:** Use ISINSCOPE to detect which level user is viewing, then calculate metrics accordingly.
+
+---
+
+### Q4: Attribution Modeling - Multi-Touch Attribution
+
+**Definition:**
+Customer touches multiple channels before converting:
+- See Instagram ad → Click email → Visit website → Buy
+
+How do you credit each channel?
+
+**Real Product Company Scenario (Uber, DoorDash - multi-channel acquisition):**
+
+```dax
+-- Touch points before conversion
+Final_Click_Attribution = 
+IF(
+    Sessions[IsConverting],
+    VALUES(Sessions[LastChannel]),
+    BLANK()
+)
+
+-- All channels in journey
+Journey_Channels = 
+CALCULATE(
+    CONCATENATEX(
+        VALUES(Sessions[Channel]),
+        Sessions[Channel],
+        " → "
+    ),
+    FILTER(
+        Sessions,
+        Sessions[UserID] = SELECTEDVALUE(Customers[CustomerID])
+    )
+)
+
+-- Time to convert (session count)
+Sessions_to_Conversion = 
+CALCULATE(
+    DISTINCTCOUNT(Sessions[SessionID]),
+    FILTER(
+        Sessions,
+        Sessions[UserID] = VALUES(Customers[CustomerID])
+            && Sessions[SessionDate] <= MAX(Sessions[SessionDate])
+    )
+)
+
+-- Linear attribution (credit all channels equally)
+Linear_Attribution = 
+DIVIDE(
+    1,
+    [Sessions_to_Conversion]
+)
+
+-- Time-decay attribution (recent channels get more credit)
+Time_Decay_Attribution = 
+IF(
+    Sessions[IsConverting],
+    DIVIDE(
+        DATEDIFF(Sessions[SessionDate], MAX(Sessions[SessionDate]), DAY) + 1,
+        CALCULATE(
+            SUM(DATEDIFF(Sessions[SessionDate], MAX(Sessions[SessionDate]), DAY) + 1)
+        )
+    ),
+    BLANK()
+)
+```
+
+**SQL Equivalent:**
 
 ```sql
-WITH user_cohorts AS (
+WITH user_journey AS (
     SELECT 
         user_id,
-        DATE_TRUNC('month', signup_date) as cohort_month,
-        DATE_TRUNC('month', activity_date) as activity_month,
-        ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY activity_date) as activity_rank
-    FROM user_activity
-),
-first_activity AS (
-    SELECT 
-        cohort_month,
-        activity_month,
-        DATEDIFF(month, cohort_month, activity_month) as cohort_age,
-        COUNT(DISTINCT user_id) as active_users
-    FROM user_cohorts
-    WHERE activity_rank <= 1 OR DATEDIFF(month, cohort_month, activity_month) <= 12
-    GROUP BY cohort_month, activity_month
+        session_id,
+        channel,
+        session_date,
+        ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY session_date) as touch_sequence,
+        CASE WHEN converted = TRUE THEN 1 ELSE 0 END as is_converting,
+        
+        -- Total touches in journey
+        COUNT(*) OVER (PARTITION BY user_id) as total_touches,
+        
+        -- Days from first touch
+        DATEDIFF(DAY, 
+            FIRST_VALUE(session_date) OVER (PARTITION BY user_id ORDER BY session_date),
+            MAX(session_date) OVER (PARTITION BY user_id ORDER BY session_date)
+        ) + 1 as days_to_convert
+    FROM sessions
+    WHERE converted = TRUE
 )
 SELECT 
-    cohort_month,
-    SUM(CASE WHEN cohort_age = 0 THEN active_users END) as month_0,
-    SUM(CASE WHEN cohort_age = 1 THEN active_users END) as month_1,
-    SUM(CASE WHEN cohort_age = 3 THEN active_users END) as month_3,
-    SUM(CASE WHEN cohort_age = 6 THEN active_users END) as month_6,
-    SUM(CASE WHEN cohort_age = 12 THEN active_users END) as month_12
-FROM first_activity
-GROUP BY cohort_month
-ORDER BY cohort_month DESC;
+    user_id,
+    channel,
+    touch_sequence,
+    total_touches,
+    is_converting,
+    
+    -- Linear attribution
+    ROUND(1.0 / total_touches, 4) as linear_attribution,
+    
+    -- First touch
+    CASE WHEN touch_sequence = 1 THEN 1 ELSE 0 END as first_touch,
+    
+    -- Last touch
+    CASE WHEN touch_sequence = total_touches THEN 1 ELSE 0 END as last_touch,
+    
+    -- Time-decay (exponential)
+    ROUND(
+        POWER(2, touch_sequence - 1) / 
+        (POWER(2, total_touches) - 1),
+        4
+    ) as time_decay_attribution
+FROM user_journey
+WHERE is_converting = 1
+ORDER BY user_id, touch_sequence;
 ```
 
 ---
 
-### Q5: Advanced - Build a Recommendation Engine Output Dashboard
+### Q5: Real-Time Anomaly Detection in KPI Dashboards
 
-**Real Product Company Scenario (Netflix, Spotify, Amazon):**
-ML team built a recommendation model. Show:
-- Top recommendations per user
-- CTR (Click-Through Rate) of recommendations
-- Revenue impact of recommendations
+**Definition:**
+Automatically flag when KPI deviates from expected range (e.g., revenue drops 20% unexpectedly).
+
+**Real Product Company Scenario:**
 
 ```dax
-Recommended_Items = 
-VALUES(Recommendations[RecommendedProductID])
+-- Daily revenue (last 90 days baseline)
+Daily_Revenue = SUM(Sales[Amount])
 
-Recommendation_CTR = DIVIDE(
-    [Recommendations_Clicked],
-    [Recommendations_Shown]
-)
-
-Revenue_from_Recommendations = CALCULATE(
-    SUM(Orders[Amount]),
-    FILTER(
-        Orders,
-        Orders[ProductID] IN VALUES(Recommendations[RecommendedProductID])
+-- 90-day average (baseline)
+Baseline_Revenue = 
+CALCULATE(
+    AVERAGE(Sales[Amount]),
+    DATESBETWEEN(
+        Calendar[Date],
+        TODAY() - 90,
+        TODAY() - 1
     )
 )
 
-Rec_ROI = DIVIDE(
-    [Revenue_from_Recommendations],
-    [ML_Model_Cost]  -- Account for infrastructure
+-- Standard deviation
+Revenue_StdDev = 
+CALCULATE(
+    STDEVX.P(VALUES(Calendar[Date]), [Daily_Revenue]),
+    DATESBETWEEN(
+        Calendar[Date],
+        TODAY() - 90,
+        TODAY() - 1
+    )
 )
-```
 
-**SQL: Track recommendation effectiveness**
+-- Z-score (how many std devs from mean?)
+Revenue_ZScore = DIVIDE(
+    [Daily_Revenue] - [Baseline_Revenue],
+    [Revenue_StdDev]
+)
 
-```sql
-SELECT 
-    r.recommendation_id,
-    r.user_id,
-    r.recommended_product_id,
-    r.recommendation_score,
-    COUNT(CASE WHEN e.event_type = 'shown' THEN 1 END) as times_shown,
-    COUNT(CASE WHEN e.event_type = 'clicked' THEN 1 END) as times_clicked,
-    COUNT(CASE WHEN o.order_id IS NOT NULL THEN 1 END) as conversions,
-    SUM(o.amount) as revenue_generated,
-    ROUND(
-        100.0 * COUNT(CASE WHEN e.event_type = 'clicked' THEN 1 END) / 
-                COUNT(CASE WHEN e.event_type = 'shown' THEN 1 END),
-        2
-    ) as ctr_pct
-FROM recommendations r
-LEFT JOIN events e ON r.recommendation_id = e.recommendation_id
-LEFT JOIN orders o ON r.user_id = o.user_id 
-    AND r.recommended_product_id = o.product_id
-    AND o.order_date > r.recommendation_date
-GROUP BY r.recommendation_id, r.user_id, r.recommended_product_id, r.recommendation_score
-ORDER BY revenue_generated DESC;
+-- Alert if Z-score > 2 (99% confidence)
+Revenue_Anomaly = 
+IF(
+    ABS([Revenue_ZScore]) > 2,
+    "🚨 ANOMALY DETECTED",
+    "✓ Normal"
+)
+
+-- Alert severity
+Anomaly_Severity = 
+IF(
+    ABS([Revenue_ZScore]) > 3, "Critical",
+    IF(ABS([Revenue_ZScore]) > 2, "Warning", "OK")
+)
 ```
 
 ---
 
 ## 🗄️ SQL QUESTIONS (3)
 
-### Q6: Write a Query to Find Your Top 10% of Customers by Revenue (With Confidence)
+### Q6: A/B Test Statistical Significance Query
 
-**Real Scenario:** "Use the PERCENTILE function to segment customers accurately"
+**Real Product Company Scenario:**
+"Should we ship variant B?" - requires statistical proof.
 
 ```sql
-WITH customer_spending AS (
+WITH test_data AS (
     SELECT 
-        customer_id,
-        SUM(amount) as total_spent,
-        COUNT(DISTINCT order_id) as order_count,
-        MAX(order_date) as last_order_date,
-        PERCENT_RANK() OVER (ORDER BY SUM(amount)) as spending_percentile
-    FROM orders
-    GROUP BY customer_id
+        variant,
+        COUNT(DISTINCT user_id) as sample_size,
+        SUM(CASE WHEN converted = TRUE THEN 1 ELSE 0 END) as conversions,
+        ROUND(
+            100.0 * SUM(CASE WHEN converted = TRUE THEN 1 ELSE 0 END) /
+            COUNT(DISTINCT user_id),
+            4
+        ) as conversion_rate
+    FROM ab_test
+    WHERE test_name = 'homepage_redesign'
+        AND test_start_date >= CURRENT_DATE - INTERVAL 21 DAY
+    GROUP BY variant
+),
+stats AS (
+    SELECT 
+        variant,
+        sample_size,
+        conversions,
+        conversion_rate,
+        
+        -- Pooled conversion rate
+        SUM(conversions) OVER () / SUM(sample_size) OVER () as pooled_rate,
+        
+        -- Standard error
+        SQRT(
+            (SUM(conversions) OVER () / SUM(sample_size) OVER ()) *
+            (1 - SUM(conversions) OVER () / SUM(sample_size) OVER ()) *
+            (1.0 / sample_size)
+        ) as standard_error,
+        
+        -- Chi-square statistic
+        POWER(
+            (conversions - (SUM(conversions) OVER () / SUM(sample_size) OVER () * sample_size)) /
+            SQRT(SUM(conversions) OVER () / SUM(sample_size) OVER () * sample_size),
+            2
+        ) as chi_square
+    FROM test_data
+),
+results AS (
+    SELECT 
+        variant,
+        sample_size,
+        conversions,
+        ROUND(conversion_rate, 4) as conversion_rate,
+        ROUND(chi_square, 4) as chi_square_stat,
+        
+        -- Interpret significance
+        CASE 
+            WHEN chi_square >= 6.635 THEN 'Significant at 99%'
+            WHEN chi_square >= 3.841 THEN 'Significant at 95%'
+            ELSE 'Not Significant'
+        END as significance,
+        
+        -- Declare winner
+        CASE 
+            WHEN conversion_rate = MAX(conversion_rate) OVER () 
+                AND chi_square >= 3.841 THEN 'WINNER'
+            WHEN conversion_rate = MAX(conversion_rate) OVER () THEN 'Leading (not sig)'
+            ELSE 'Loser'
+        END as result,
+        
+        -- Lift
+        ROUND(
+            100 * (conversion_rate / LAG(conversion_rate) OVER (ORDER BY variant) - 1),
+            2
+        ) as lift_pct
+    FROM stats
+)
+SELECT * FROM results ORDER BY variant;
+```
+
+---
+
+### Q7: Retention Cohort with Statistical Trending
+
+**Real Product Company Scenario:**
+"Is retention improving month-over-month?"
+
+```sql
+WITH cohorts AS (
+    SELECT 
+        DATE_TRUNC('month', signup_date)::DATE as cohort_month,
+        DATE_TRUNC('month', activity_date)::DATE as activity_month,
+        user_id
+    FROM user_activity
+),
+cohort_retention AS (
+    SELECT 
+        cohort_month,
+        DATE_DIFF(month, cohort_month, activity_month) as cohort_age,
+        COUNT(DISTINCT user_id) as active_users
+    FROM cohorts
+    GROUP BY cohort_month, DATE_DIFF(month, cohort_month, activity_month)
+),
+retention_rate AS (
+    SELECT 
+        cohort_month,
+        cohort_age,
+        active_users,
+        FIRST_VALUE(active_users) OVER (PARTITION BY cohort_month ORDER BY cohort_age) as cohort_size,
+        ROUND(
+            100.0 * active_users / FIRST_VALUE(active_users) OVER (PARTITION BY cohort_month ORDER BY cohort_age),
+            2
+        ) as retention_pct,
+        
+        -- Trend: Month over month change
+        LAG(active_users) OVER (PARTITION BY cohort_age ORDER BY cohort_month) as prev_month_active,
+        
+        -- Calculate trend slope
+        (active_users - LAG(active_users) OVER (PARTITION BY cohort_age ORDER BY cohort_month)) /
+        NULLIF(LAG(active_users) OVER (PARTITION BY cohort_age ORDER BY cohort_month), 0) as cohort_age_trend
+    FROM cohort_retention
 )
 SELECT 
-    customer_id,
-    total_spent,
-    order_count,
-    last_order_date,
+    cohort_month,
+    cohort_age,
+    active_users,
+    cohort_size,
+    retention_pct,
+    ROUND(cohort_age_trend * 100, 2) as trend_pct_change,
     CASE 
-        WHEN spending_percentile >= 0.90 THEN 'Top 10%'
-        WHEN spending_percentile >= 0.75 THEN 'Top 25%'
-        WHEN spending_percentile >= 0.50 THEN 'Top 50%'
-        ELSE 'Bottom 50%'
-    END as segment
-FROM customer_spending
-WHERE spending_percentile >= 0.90
-ORDER BY total_spent DESC;
+        WHEN cohort_age_trend > 0.05 THEN 'Improving'
+        WHEN cohort_age_trend < -0.05 THEN 'Declining'
+        ELSE 'Stable'
+    END as trend_direction
+FROM retention_rate
+WHERE cohort_month >= CURRENT_DATE - INTERVAL 12 MONTH
+ORDER BY cohort_month DESC, cohort_age;
 ```
 
 ---
 
-### Q7: Identify Customer Lifetime Value (CLV) Anomalies
+### Q8: Advanced Analytics - Price Elasticity
 
-**Real Scenario:** "Our top customers suddenly have zero activity. Alert me!"
+**Real Product Company Scenario (E-commerce, Uber pricing):**
+"What happens to sales volume if we raise prices 10%?"
 
 ```sql
-WITH customer_metrics AS (
+WITH daily_price_volume AS (
     SELECT 
-        customer_id,
-        SUM(amount) as lifetime_value,
-        COUNT(DISTINCT DATE(order_date)) as days_active,
-        MAX(order_date) as last_purchase,
-        DATE(CURRENT_DATE) - MAX(order_date) as days_since_purchase,
-        AVG(amount) as avg_order_value,
-        STDDEV(amount) as stddev_order_value
+        product_id,
+        DATE(order_date) as date,
+        price,
+        COUNT(order_id) as order_count,
+        SUM(quantity) as quantity_sold,
+        SUM(amount) as revenue
     FROM orders
-    GROUP BY customer_id
+    WHERE DATE(order_date) >= CURRENT_DATE - INTERVAL 180 DAY
+    GROUP BY product_id, DATE(order_date), price
 ),
-anomalies AS (
+lagged_data AS (
     SELECT 
-        customer_id,
-        lifetime_value,
-        last_purchase,
-        days_since_purchase,
-        CASE 
-            WHEN days_since_purchase > 90 AND lifetime_value > 10000 THEN 'HIGH_VALUE_INACTIVE'
-            WHEN ABS(avg_order_value - stddev_order_value) > 3 * stddev_order_value THEN 'UNUSUAL_SPENDING'
-            WHEN days_since_purchase > 30 * 12 THEN 'DORMANT'
-        END as anomaly_type
-    FROM customer_metrics
-    WHERE (days_since_purchase > 90 AND lifetime_value > 10000)
-        OR (ABS(avg_order_value - stddev_order_value) > 3 * stddev_order_value)
-)
-SELECT * FROM anomalies ORDER BY lifetime_value DESC;
-```
-
----
-
-### Q8: Analyze Feature Usage Impact on Retention
-
-**Real Scenario:** "Which features drive retention? Should we focus marketing on them?"
-
-```sql
-WITH feature_usage AS (
-    SELECT 
-        u.user_id,
-        f.feature_name,
-        COUNT(*) as usage_count,
-        CASE WHEN u.last_active > DATE_SUB(CURRENT_DATE, INTERVAL 30 DAY) THEN 1 ELSE 0 END as is_active_30d
-    FROM user_events e
-    JOIN users u ON e.user_id = u.user_id
-    JOIN features f ON e.feature_id = f.feature_id
-    WHERE e.event_date >= DATE_SUB(CURRENT_DATE, INTERVAL 90 DAY)
-    GROUP BY u.user_id, f.feature_name
-),
-feature_impact AS (
-    SELECT 
-        feature_name,
-        COUNT(DISTINCT user_id) as users_used,
-        SUM(CASE WHEN is_active_30d = 1 THEN 1 ELSE 0 END) as retained_users,
+        product_id,
+        date,
+        price,
+        order_count,
+        quantity_sold,
+        revenue,
+        
+        -- Price change from previous day
+        LAG(price) OVER (PARTITION BY product_id ORDER BY date) as prev_price,
         ROUND(
-            100.0 * SUM(CASE WHEN is_active_30d = 1 THEN 1 ELSE 0 END) / 
-            COUNT(DISTINCT user_id),
+            100.0 * (price - LAG(price) OVER (PARTITION BY product_id ORDER BY date)) /
+            LAG(price) OVER (PARTITION BY product_id ORDER BY date),
             2
-        ) as retention_rate,
-        ROUND(AVG(usage_count), 2) as avg_usage_frequency
-    FROM feature_usage
-    GROUP BY feature_name
+        ) as price_change_pct,
+        
+        -- Volume change from previous day
+        LAG(quantity_sold) OVER (PARTITION BY product_id ORDER BY date) as prev_quantity,
+        ROUND(
+            100.0 * (quantity_sold - LAG(quantity_sold) OVER (PARTITION BY product_id ORDER BY date)) /
+            LAG(quantity_sold) OVER (PARTITION BY product_id ORDER BY date),
+            2
+        ) as volume_change_pct
+    FROM daily_price_volume
+),
+elasticity_calc AS (
+    SELECT 
+        product_id,
+        ROUND(AVG(volume_change_pct) / NULLIF(AVG(price_change_pct), 0), 3) as price_elasticity,
+        COUNT(*) as observation_count,
+        ROUND(CORR(price_change_pct, volume_change_pct), 3) as correlation
+    FROM lagged_data
+    WHERE price_change_pct IS NOT NULL
+        AND volume_change_pct IS NOT NULL
+    GROUP BY product_id
 )
-SELECT * FROM feature_impact
-ORDER BY retention_rate DESC;
+SELECT 
+    product_id,
+    price_elasticity,
+    CASE 
+        WHEN price_elasticity < -1 THEN 'Elastic (sensitive to price)'
+        WHEN price_elasticity BETWEEN -1 AND 0 THEN 'Inelastic (price sensitive)'
+        WHEN price_elasticity >= 0 THEN 'Positive correlation (unusual)'
+    END as elasticity_type,
+    correlation,
+    observation_count
+FROM elasticity_calc
+ORDER BY ABS(price_elasticity) DESC;
 ```
 
 ---
 
 ## 📊 DATA WAREHOUSE QUESTIONS (2)
 
-### Q9: Design a Data Warehouse for Real-Time Reporting (vs Batch)
+### Q9: Event-Based Data Warehouse Architecture
 
-**Real Scenario:**
-Your CEO refreshes the dashboard every 5 minutes. Your nightly ETL doesn't cut it anymore.
+**Real Product Company Scenario (Netflix, Spotify - tracking user behavior):**
+You have billions of events:
+- Page views
+- Clicks
+- Video plays
+- Purchases
 
-**Architecture Decision:**
+Design a warehouse that supports:
+- Real-time dashboards
+- Detailed user journey analysis
+- Event-level drill-downs
 
-```
-Option 1: Traditional DW (Batch ETL)
-- Pros: Cost-effective, simple
-- Cons: Stale data (12+ hours old)
-
-Option 2: Real-time Stream (Kafka + Spark)
-- Pros: Live data
-- Cons: Complex, expensive
-
-Option 3: Hybrid (Recommended)
-- Real-time mart for dashboards (updated every 5 min)
-- Full warehouse updated nightly
-```
+**Code Examples:**
 
 ```sql
--- Real-time mart (refreshed every 5 minutes)
-CREATE TABLE mart_sales_realtime (
-    sales_date DATE,
-    revenue_total DECIMAL(15,2),
-    transaction_count INT,
-    unique_customers INT,
-    top_product_id VARCHAR,
-    last_updated TIMESTAMP
+-- RAW events table (immutable)
+CREATE TABLE raw_events (
+    event_id VARCHAR PRIMARY KEY,
+    user_id INT,
+    event_type VARCHAR,
+    event_timestamp TIMESTAMP,
+    event_date DATE,
+    properties JSONB,  -- Flexible: stores any data
+    
+    -- Partitioned by date for performance
+    PARTITION BY RANGE (DATE(event_timestamp))
 );
 
--- Trigger: Update on every transaction
-CREATE TRIGGER trg_update_realtime_mart
-AFTER INSERT ON transactions
-FOR EACH ROW
-BEGIN
-    UPDATE mart_sales_realtime
-    SET 
-        revenue_total = revenue_total + NEW.amount,
-        transaction_count = transaction_count + 1,
-        last_updated = NOW()
-    WHERE sales_date = DATE(NEW.transaction_date);
-END;
-
--- Full warehouse (updated nightly)
-CREATE TABLE fact_sales_daily (
-    date_key INT,
-    customer_key INT,
-    product_key INT,
+-- FACT table: Flattened events (optimized for BI)
+CREATE TABLE fact_events (
+    event_id VARCHAR,
+    user_id INT,
+    session_id VARCHAR,
+    event_type_key INT,
+    event_date_key INT,
+    event_timestamp TIMESTAMP,
+    
+    -- Denormalized properties
+    page_url VARCHAR,
+    button_clicked VARCHAR,
+    video_id VARCHAR,
+    watch_duration_seconds INT,
     revenue_amount DECIMAL(12,2),
-    transaction_count INT
+    
+    -- Foreign keys
+    FOREIGN KEY (user_id) REFERENCES dim_user(user_key),
+    FOREIGN KEY (event_type_key) REFERENCES dim_event_type(event_type_key),
+    FOREIGN KEY (event_date_key) REFERENCES dim_date(date_key)
+);
+
+-- Dimension: Event Types
+CREATE TABLE dim_event_type (
+    event_type_key INT,
+    event_type_name VARCHAR,
+    category VARCHAR,  -- 'engagement', 'commerce', 'technical'
+    description TEXT
+);
+
+-- Mart: User Sessions (aggregated)
+CREATE TABLE mart_user_sessions (
+    session_id VARCHAR,
+    user_id INT,
+    session_start TIMESTAMP,
+    session_end TIMESTAMP,
+    duration_minutes INT,
+    events_in_session INT,
+    revenue_in_session DECIMAL(12,2),
+    converted BOOLEAN,
+    conversion_event VARCHAR
+);
+
+-- Mart: User Daily Activity (for cohorts)
+CREATE TABLE mart_user_daily (
+    user_id INT,
+    activity_date DATE,
+    num_sessions INT,
+    num_events INT,
+    watch_minutes INT,
+    revenue DECIMAL(12,2),
+    last_event_type VARCHAR
 );
 ```
 
+**Design Decisions:**
+- ✅ Raw events table: Immutable, JSON properties for flexibility
+- ✅ Fact table: Flattened for fast queries
+- ✅ Materialized marts: Pre-aggregated for dashboards
+- ✅ Partitioning: By date for performance
+
 ---
 
-### Q10: Build a Metadata-Driven DW (Data Dictionary)
+### Q10: Real-Time Streaming Architecture
 
-**Real Scenario:**
-"What does field X mean? Where does it come from? When was it last updated?"
+**Real Product Company Scenario (Uber real-time pricing):**
+Need dashboards updated every 30 seconds, not nightly.
+
+**Architecture:**
+
+```
+Application Events
+    ↓
+Kafka Topic (streaming)
+    ↓
+Apache Spark / Flink (stream processing)
+    ↓
+Snowflake / BigQuery (streaming inserts)
+    ↓
+Power BI (real-time dashboard)
+```
+
+**Code Examples:**
+
+```python
+# Python: Kafka consumer → Snowflake
+from kafka import KafkaConsumer
+from snowflake.connector import connect
+import json
+import logging
+
+class RealtimeEventProcessor:
+    def __init__(self, kafka_broker, snowflake_conn):
+        self.consumer = KafkaConsumer(
+            'events',
+            bootstrap_servers=[kafka_broker],
+            value_deserializer=lambda x: json.loads(x.decode('utf-8')),
+            group_id='warehouse-loader'
+        )
+        self.sf_conn = snowflake_conn
+    
+    def process_events(self, batch_size=1000):
+        """Read from Kafka, batch, and load to Snowflake"""
+        events = []
+        
+        for message in self.consumer:
+            event = message.value
+            events.append(event)
+            
+            # Batch insert every 1000 events or 30 seconds
+            if len(events) >= batch_size:
+                self.batch_load(events)
+                events = []
+    
+    def batch_load(self, events):
+        """Insert batch into Snowflake"""
+        try:
+            cursor = self.sf_conn.cursor()
+            
+            # Use Snowflake VARIANT for JSON
+            insert_sql = """
+                INSERT INTO raw_events (event_id, user_id, event_type, event_timestamp, properties)
+                VALUES (%(event_id)s, %(user_id)s, %(event_type)s, %(timestamp)s, PARSE_JSON(%(properties)s))
+            """
+            
+            cursor.executemany(insert_sql, events)
+            cursor.close()
+            
+            logging.info(f"Loaded {len(events)} events to Snowflake")
+        
+        except Exception as e:
+            logging.error(f"Error loading events: {e}")
+            # Implement dead letter queue
+            self.send_to_dlq(events)
+    
+    def send_to_dlq(self, events):
+        """Send failed events to dead letter queue for retry"""
+        dlq_producer = KafkaProducer(bootstrap_servers=['kafka:9092'])
+        for event in events:
+            dlq_producer.send('events-dlq', json.dumps(event).encode())
+```
+
+**SQL: Aggregate streaming data**
 
 ```sql
--- Metadata tables
-CREATE TABLE table_metadata (
-    table_id INT,
-    table_name VARCHAR,
-    description VARCHAR,
-    source_system VARCHAR,
-    refresh_frequency VARCHAR,
-    last_refreshed TIMESTAMP,
-    row_count INT,
-    size_mb DECIMAL
-);
-
-CREATE TABLE column_metadata (
-    column_id INT,
-    table_id INT,
-    column_name VARCHAR,
-    data_type VARCHAR,
-    description VARCHAR,
-    business_definition VARCHAR,
-    source_column VARCHAR,
-    transformation_logic TEXT,
-    null_percentage DECIMAL,
-    unique_values INT,
-    FOREIGN KEY (table_id) REFERENCES table_metadata(table_id)
-);
-
-CREATE TABLE data_lineage (
-    source_system VARCHAR,
-    source_table VARCHAR,
-    target_table VARCHAR,
-    transformation_type VARCHAR,  -- direct_copy, calculated, aggregated
-    dbt_model VARCHAR,
-    documentation_url VARCHAR
-);
-
--- Query: Data dictionary for analysts
+-- Real-time aggregation (refreshed every 30 sec)
+CREATE DYNAMIC TABLE realtime_metrics AS
 SELECT 
-    t.table_name,
-    c.column_name,
-    c.business_definition,
-    c.data_type,
-    CONCAT(c.null_percentage, '%') as null_rate,
-    c.source_column,
-    t.refresh_frequency,
-    t.last_refreshed
-FROM table_metadata t
-JOIN column_metadata c ON t.table_id = c.table_id
-WHERE t.table_name = 'fact_orders'
-ORDER BY c.column_name;
+    DATE_TRUNC('MINUTE', event_timestamp) as minute,
+    event_type,
+    COUNT(*) as event_count,
+    COUNT(DISTINCT user_id) as unique_users,
+    SUM(CASE WHEN revenue_amount > 0 THEN revenue_amount ELSE 0 END) as revenue
+FROM raw_events
+WHERE event_timestamp >= CURRENT_TIMESTAMP - INTERVAL '1 HOUR'
+GROUP BY DATE_TRUNC('MINUTE', event_timestamp), event_type;
 ```
 
 ---
 
-## 🐍 PYTHON QUESTIONS (1-2)
+## 🐍 PYTHON QUESTION (1)
 
-### Q11: Advanced - Build a Data Quality Monitoring System
+### Q11: Statistical Testing & ML Model Monitoring
 
 **Real Product Company Scenario:**
-You have 50+ data sources. How do you automatically detect data quality issues (missing data, duplicates, outliers)?
+Your ML churn prediction model was 95% accurate 3 months ago. Now it's 78%. What happened?
 
 ```python
 import pandas as pd
 import numpy as np
-from datetime import datetime
+from sklearn.metrics import roc_auc_score, precision_recall_curve, confusion_matrix
+from scipy.stats import chi2_contingency
 import logging
+from datetime import datetime, timedelta
 
-class DataQualityMonitor:
-    def __init__(self, warehouse_conn):
+class MLModelMonitor:
+    def __init__(self, model_name, warehouse_conn):
+        self.model_name = model_name
         self.conn = warehouse_conn
         self.logger = logging.getLogger(__name__)
-        self.quality_scores = {}
     
-    def check_completeness(self, df, table_name):
-        """Check for missing data"""
-        missing_pct = (df.isnull().sum() / len(df) * 100).to_dict()
-        
-        results = {
-            'table': table_name,
-            'check_type': 'completeness',
-            'timestamp': datetime.now(),
-            'missing_columns': missing_pct,
-            'passed': all(v < 5 for v in missing_pct.values())  # Alert if >5% missing
-        }
-        
-        return results
-    
-    def check_uniqueness(self, df, table_name, key_columns):
-        """Check for duplicates"""
-        duplicates = df[key_columns].duplicated().sum()
-        duplicate_pct = (duplicates / len(df) * 100) if len(df) > 0 else 0
-        
-        results = {
-            'table': table_name,
-            'check_type': 'uniqueness',
-            'key_columns': key_columns,
-            'duplicate_count': int(duplicates),
-            'duplicate_pct': round(duplicate_pct, 2),
-            'passed': duplicate_pct == 0
-        }
-        
-        return results
-    
-    def check_validity(self, df, table_name, validation_rules):
-        """Check data type and value validity"""
-        issues = []
-        
-        for column, rules in validation_rules.items():
-            if 'min' in rules:
-                invalid = (df[column] < rules['min']).sum()
-                if invalid > 0:
-                    issues.append(f"{column}: {invalid} values below {rules['min']}")
-            
-            if 'max' in rules:
-                invalid = (df[column] > rules['max']).sum()
-                if invalid > 0:
-                    issues.append(f"{column}: {invalid} values above {rules['max']}")
-            
-            if 'allowed_values' in rules:
-                invalid = ~df[column].isin(rules['allowed_values']).sum()
-                if invalid > 0:
-                    issues.append(f"{column}: {invalid} invalid values")
-        
-        return {
-            'table': table_name,
-            'check_type': 'validity',
-            'issues': issues,
-            'passed': len(issues) == 0
-        }
-    
-    def check_freshness(self, table_name, timestamp_column, max_age_hours=24):
-        """Check if data is current"""
+    def check_model_performance(self, days_back=30):
+        """Check if model accuracy has degraded"""
         query = f"""
-            SELECT MAX({timestamp_column}) as latest_timestamp
-            FROM {table_name}
+            SELECT 
+                prediction_date,
+                predicted_label,
+                actual_label,
+                prediction_probability
+            FROM ml_predictions
+            WHERE model_name = '{self.model_name}'
+                AND prediction_date >= CURRENT_DATE - INTERVAL {days_back} DAY
         """
         
-        result = pd.read_sql(query, self.conn)
-        latest = result['latest_timestamp'].iloc[0]
-        age_hours = (datetime.now() - latest).total_seconds() / 3600
+        df = pd.read_sql(query, self.conn)
+        
+        # Calculate metrics
+        accuracy = (df['predicted_label'] == df['actual_label']).sum() / len(df)
+        auc = roc_auc_score(df['actual_label'], df['prediction_probability'])
+        
+        # Precision/Recall
+        precision, recall, _ = precision_recall_curve(df['actual_label'], df['prediction_probability'])
+        
+        # Confusion matrix
+        tn, fp, fn, tp = confusion_matrix(df['actual_label'], df['predicted_label']).ravel()
         
         return {
-            'table': table_name,
-            'check_type': 'freshness',
-            'latest_timestamp': latest,
-            'age_hours': round(age_hours, 2),
-            'passed': age_hours <= max_age_hours
+            'accuracy': accuracy,
+            'auc': auc,
+            'precision': precision[-1],  # At threshold 0.5
+            'recall': recall[-1],
+            'true_positives': int(tp),
+            'false_positives': int(fp),
+            'true_negatives': int(tn),
+            'false_negatives': int(fn)
         }
     
-    def run_all_checks(self, table_configs):
-        """Run comprehensive quality checks"""
-        all_results = []
+    def detect_data_drift(self):
+        """Check if input data distribution has changed"""
+        query = f"""
+            SELECT 
+                training_data_month,
+                feature_col1,
+                feature_col2,
+                feature_col3
+            FROM training_data
+            UNION ALL
+            SELECT 
+                'current' as training_data_month,
+                feature_col1,
+                feature_col2,
+                feature_col3
+            FROM raw_events
+            WHERE DATE(event_date) >= CURRENT_DATE - INTERVAL 30 DAY
+        """
         
-        for table_config in table_configs:
-            table_name = table_config['name']
+        df = pd.read_sql(query, self.conn)
+        training_data = df[df['training_data_month'] != 'current']
+        current_data = df[df['training_data_month'] == 'current']
+        
+        # Chi-square test for distribution drift
+        features = ['feature_col1', 'feature_col2', 'feature_col3']
+        drift_results = {}
+        
+        for feature in features:
+            # Discretize for chi-square
+            training_bins = pd.qcut(training_data[feature], q=5, duplicates='drop')
+            current_bins = pd.qcut(current_data[feature], q=5, duplicates='drop')
             
-            try:
-                # Read data
-                df = pd.read_sql(f"SELECT * FROM {table_name}", self.conn)
-                
-                # Run checks
-                completeness = self.check_completeness(df, table_name)
-                uniqueness = self.check_uniqueness(df, table_name, table_config['keys'])
-                validity = self.check_validity(df, table_name, table_config['rules'])
-                freshness = self.check_freshness(table_name, table_config['timestamp_col'])
-                
-                all_results.extend([completeness, uniqueness, validity, freshness])
-                
-                # Calculate overall score
-                passed_checks = sum([1 for r in [completeness, uniqueness, validity, freshness] if r.get('passed')])
-                self.quality_scores[table_name] = (passed_checks / 4) * 100
-                
-            except Exception as e:
-                self.logger.error(f"Error checking {table_name}: {e}")
+            contingency_table = pd.crosstab(training_bins, current_bins)
+            chi2, p_value, dof, expected = chi2_contingency(contingency_table)
+            
+            drift_results[feature] = {
+                'chi2_statistic': chi2,
+                'p_value': p_value,
+                'is_drift': p_value < 0.05  # Significant drift if p < 0.05
+            }
         
-        return all_results
+        return drift_results
     
-    def alert_on_failures(self, results):
-        """Send alerts for failed checks"""
-        failures = [r for r in results if not r.get('passed')]
+    def compare_model_versions(self, model_v1_id, model_v2_id):
+        """A/B test: Is new model better than old model?"""
+        query = f"""
+            SELECT 
+                model_version,
+                actual_label,
+                prediction_probability
+            FROM ml_predictions
+            WHERE model_version IN ({model_v1_id}, {model_v2_id})
+                AND prediction_date >= CURRENT_DATE - INTERVAL 7 DAY
+        """
         
-        if failures:
-            alert_msg = f"\n".join([f"🚨 {f['table']}: {f['check_type']} check failed" for f in failures])
-            # Send to Slack, email, etc.
-            self.logger.warning(f"Data Quality Alerts:\n{alert_msg}")
-
-# Usage
-config = [
-    {
-        'name': 'fact_orders',
-        'keys': ['order_id'],
-        'timestamp_col': 'created_at',
-        'rules': {
-            'order_amount': {'min': 0, 'max': 1000000},
-            'status': {'allowed_values': ['pending', 'confirmed', 'shipped', 'delivered']}
+        df = pd.read_sql(query, self.conn)
+        
+        v1_data = df[df['model_version'] == model_v1_id]
+        v2_data = df[df['model_version'] == model_v2_id]
+        
+        v1_auc = roc_auc_score(v1_data['actual_label'], v1_data['prediction_probability'])
+        v2_auc = roc_auc_score(v2_data['actual_label'], v2_data['prediction_probability'])
+        
+        # Statistical test: z-test for AUC
+        se = np.sqrt(
+            (v1_auc * (1 - v1_auc) / len(v1_data)) +
+            (v2_auc * (1 - v2_auc) / len(v2_data))
+        )
+        z_score = (v2_auc - v1_auc) / se
+        
+        return {
+            'model_v1_auc': v1_auc,
+            'model_v2_auc': v2_auc,
+            'improvement': v2_auc - v1_auc,
+            'z_score': z_score,
+            'is_significant': abs(z_score) > 1.96  # 95% confidence
         }
-    }
-]
+    
+    def run_full_monitoring(self):
+        """Comprehensive model health check"""
+        results = {
+            'check_time': datetime.now(),
+            'model_name': self.model_name,
+            'performance': self.check_model_performance(),
+            'data_drift': self.detect_data_drift(),
+        }
+        
+        # Alert if performance degraded
+        if results['performance']['accuracy'] < 0.85:
+            self.logger.warning(
+                f"⚠️ Model accuracy below threshold: {results['performance']['accuracy']:.2%}"
+            )
+        
+        # Alert if data drift detected
+        drift_features = [f for f, r in results['data_drift'].items() if r['is_drift']]
+        if drift_features:
+            self.logger.warning(
+                f"⚠️ Data drift detected in features: {', '.join(drift_features)}"
+            )
+        
+        return results
 
-monitor = DataQualityMonitor(warehouse_connection)
-results = monitor.run_all_checks(config)
-monitor.alert_on_failures(results)
+# USAGE
+monitor = MLModelMonitor('churn_prediction_v2', warehouse_connection)
+results = monitor.run_full_monitoring()
 
-print(f"Quality Scores: {monitor.quality_scores}")
+print(f"""
+Model Health Report
+===================
+Accuracy: {results['performance']['accuracy']:.2%}
+AUC: {results['performance']['auc']:.4f}
+Precision: {results['performance']['precision']:.4f}
+Recall: {results['performance']['recall']:.4f}
+
+Data Drift:
+{pd.DataFrame(results['data_drift']).T}
+""")
 ```
 
 ---
 
-## 🎯 INTERVIEW SCENARIO SUMMARY (Day 3)
-✅ SCD optimization for scale  
-✅ Churn prediction integration  
-✅ Funnel analysis  
-✅ Retention cohorts  
-✅ Recommendation engines  
-✅ Real-time vs batch DW  
-✅ Data quality monitoring  
+## 🎯 KEY TAKEAWAYS (Day 3)
 
-**Key Insight for Product Companies:**
-These are the actual problems you'll solve on Day 1 at a growth-stage company.
+✅ **A/B Testing** - Statistical significance matters  
+✅ **ML Integration** - Show predictions with confidence  
+✅ **KPI Dashboards** - Drill-down with ISINSCOPE  
+✅ **Attribution** - Multi-touch modeling  
+✅ **Anomaly Detection** - Z-scores for alerts  
+✅ **Event Warehousing** - JSONB for flexibility  
+✅ **Real-Time Streaming** - Kafka → Snowflake pipeline  
+✅ **Model Monitoring** - Detect drift & degradation  
+
+---
+
+## 🚀 INTERVIEW READINESS AFTER DAY 3
+
+You can now:
+- ✅ Design A/B test dashboards with statistical rigor
+- ✅ Integrate ML predictions into BI tools
+- ✅ Build real-time event warehouses
+- ✅ Monitor model performance over time
+- ✅ Handle attribution modeling
+
+**Progress:** 66 interview questions completed (11 questions/day × 6 days)  
+**Remaining:** 330 days of content (3,630+ more questions)
+
+**You're 18% of the way through the year! 🔥**
